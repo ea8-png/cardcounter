@@ -37,6 +37,7 @@ targets:
     platform: iOS
     sources:
       - path: BroadcastExtension
+      - path: CardCounter/Shared/Config.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.cardcounter.broadcast
