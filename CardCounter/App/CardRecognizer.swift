@@ -1,0 +1,137 @@
+import Foundation
+import Vision
+import CoreImage
+import UIKit
+
+/// 牌面识别：两份模板
+///  - hand_templates.json : 底部手牌角标（32x36）
+///  - played_templates.json: 出牌区角标（约 48x56，字号更大）
+/// 算法与 PC 原型一致：灰度归一化 -> 缩放到 24x24 -> 零均值单位方差 -> 相关匹配。
+struct CardRecognizer {
+    private let handTemplates: [String: [Float]]
+    private let playedTemplates: [String: [Float]]
+
+    init() {
+        handTemplates = Self.load("hand_templates")
+        playedTemplates = Self.load("played_templates")
+    }
+
+    private static func load(_ name: String) -> [String: [Float]] {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [Double]]
+        else { return [:] }
+        return obj.mapValues { $0.map(Float.init) }
+    }
+
+    // MARK: - 对外接口
+
+    /// 识别底部手牌（开局用），返回点数数组
+    func recognizeHand(in image: UIImage) -> [String] {
+        // 底部手牌区域，归一化坐标（相对 1334x750）
+        let roi = CGRect(x: 0.09, y: 0.627, width: 0.90, height: 0.306)
+        return match(image: image, roi: roi, templates: handTemplates,
+                     size: CGSize(width: 32, height: 36), threshold: 0.80,
+                     minDX: 26, minDY: 40).map { $0.rank }
+    }
+
+    /// 识别三个出牌位，按座位分组
+    func recognizePlays(in image: UIImage) -> [Seat: [String]] {
+        let roi = CGRect(x: 0.15, y: 0.30, width: 0.71, height: 0.287)
+        let hits = match(image: image, roi: roi, templates: playedTemplates,
+                         size: CGSize(width: 48, height: 56), threshold: 0.55,
+                         minDX: 35, minDY: 50)
+        var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
+        for h in hits {
+            let seat: Seat = h.centerX < 0.36 ? .left : (h.centerX > 0.62 ? .right : .selfPlayer)
+            result[seat, default: []].append(h.rank)
+        }
+        return result
+    }
+
+    // MARK: - 核心匹配
+
+    private struct Hit {
+        let rank: String
+        let score: Float
+        let centerX: CGFloat   // 归一化 0...1
+        let centerY: CGFloat
+    }
+
+    private func match(image: UIImage,
+                       roi: CGRect,
+                       templates: [String: [Float]],
+                       size: CGSize,
+                       threshold: Float,
+                       minDX: CGFloat,
+                       minDY: CGFloat) -> [Hit] {
+        guard let cg = image.cgImage else { return [] }
+        let W = CGFloat(cg.width), H = CGFloat(cg.height)
+        let px = CGRect(x: roi.minX * W, y: roi.minY * H,
+                        width: roi.width * W, height: roi.height * H)
+        guard let crop = cg.cropping(to: px) else { return [] }
+
+        // 把 ROI 缩放到「模板尺寸」的网格：每个候选窗口对应 24x24
+        let gw = Int(CGFloat(24) * px.width / size.width)
+        let gh = Int(CGFloat(24) * px.height / size.height)
+        guard gw > 24, gh > 24,
+              let buf = grayBuffer(crop, width: gw, height: gh) else { return [] }
+
+        var raw: [Hit] = []
+        for (rank, tpl) in templates {
+            // 在 buf 上滑窗，窗口 24x24
+            var y = 0
+            while y + 24 <= gh {
+                var x = 0
+                while x + 24 <= gw {
+                    var sum: Float = 0
+                    for j in 0..<24 {
+                        let row = (y + j) * gw + x
+                        for i in 0..<24 {
+                            sum += buf[row + i] * tpl[j * 24 + i]
+                        }
+                    }
+                    let score = sum / 576
+                    if score >= threshold {
+                        raw.append(Hit(rank: rank, score: score,
+                                       centerX: (CGFloat(x) + 12) / CGFloat(gw),
+                                       centerY: (CGFloat(y) + 12) / CGFloat(gh)))
+                    }
+                    x += 2
+                }
+                y += 2
+            }
+        }
+
+        // NMS：同一张牌只保留一个点数字数
+        raw.sort { $0.score > $1.score }
+        var kept: [Hit] = []
+        for h in raw {
+            let clash = kept.contains { k in
+                abs(h.centerX - k.centerX) * px.width < minDX &&
+                abs(h.centerY - k.centerY) * px.height < minDY
+            }
+            if !clash { kept.append(h) }
+        }
+        return kept.sorted { $0.centerX < $1.centerX }
+    }
+
+    /// CGImage -> 24x24 网格灰度，零均值单位方差
+    private func grayBuffer(_ cg: CGImage, width: Int, height: Int) -> [Float]? {
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: width,
+                                  space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        guard let data = ctx.data else { return nil }
+        let ptr = data.assumingMemoryBound(to: UInt8.self)
+        var vals = [Float]()
+        vals.reserveCapacity(width * height)
+        for i in 0..<(width * height) { vals.append(Float(ptr[i]) / Float(255)) }
+        let mean = vals.reduce(0, +) / Float(vals.count)
+        let variance = vals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(vals.count)
+        let std = sqrt(variance) + 1e-6
+        return vals.map { ($0 - mean) / std }
+    }
+}

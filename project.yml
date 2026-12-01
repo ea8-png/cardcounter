@@ -1,0 +1,45 @@
+name: CardCounter
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "15.0"
+  groupSorting: alphabetical
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1,2"
+
+targets:
+  CardCounter:
+    type: application
+    platform: iOS
+    sources:
+      - path: CardCounter/App
+      - path: CardCounter/Shared
+    resources:
+      - path: CardCounter/Shared/hand_templates.json
+      - path: CardCounter/Shared/played_templates.json
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.cardcounter
+        INFOPLIST_FILE: CardCounter/Info.plist
+        ENTITLEMENTS_FILE: CardCounter/CardCounter.entitlements
+        DISPLAY_NAME: 记牌器
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+    dependencies:
+      - target: BroadcastExtension
+        embed: true
+
+  BroadcastExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: BroadcastExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.cardcounter.broadcast
+        INFOPLIST_FILE: BroadcastExtension/Info.plist
+        ENTITLEMENTS_FILE: BroadcastExtension/BroadcastExtension.entitlements
+        SUPPORTED_PLATFORMS: iphoneos
