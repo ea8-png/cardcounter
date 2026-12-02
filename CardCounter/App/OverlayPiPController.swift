@@ -20,9 +20,12 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     var onStatus: ((String) -> Void)?
     /// 已经成功入队的帧数（用于诊断显示层是否真的在渲染）
     private var enqueuedFrames = 0
-    private var didReportLayerError = false
-    /// 媒体时间轴起点：帧 PTS 用它做相对时间，和 timeRangeForPlayback 的 .zero 对齐
-    private var mediaClockStart: CFTimeInterval = CACurrentMediaTime()
+    /// 显示层被系统中断的次数（-11847 Operation Interrupted）
+    private var failedCount = 0
+    private var didReportRecovery = false
+    /// 静音音频保活：没有真实音频在播时，切后台几秒内系统会中断音频会话，
+    /// 并连带打断视频解码会话（-11847）。无限循环静音可保会话存活。
+    private let silence = SilencePlayer()
 
     deinit {
         stop()
@@ -42,15 +45,17 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             return
         }
         didStart = true
-        didReportLayerError = false
+        failedCount = 0
+        didReportRecovery = false
         enqueuedFrames = 0
-        mediaClockStart = CACurrentMediaTime()
         onStatus?("初始化音频会话…")
 
         // PiP 需要在后台继续渲染，用 playback 类别保活
         session = AVAudioSession.sharedInstance()
         try? session?.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
         try? session?.setActive(true)
+        // 关键：无限循环静音音频，让系统认为会话真的在用，切后台才不会被中断
+        silence.start()
 
         // 先塞一帧：displayLayer 有内容后 ContentSource 才合法
         render()
@@ -62,9 +67,9 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
 
         let controller = AVPictureInPictureController(contentSource: src)
         controller.delegate = self
-        // 不用 inline 自动启动：改由 KVO 在 possible 为 true 时启动，
-        // 否则在 possible == false 时强行 startPictureInPicture() 会被系统忽略（第一下没反应）
-        controller.canStartPictureInPictureAutomaticallyFromInline = false
+        // 切后台时允许系统自动把悬浮窗带起来（layer 无需在视图层级也兼容），
+        // KVO 的手动启动逻辑仍然保留作为兜底
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
         pip = controller
 
         // 关键修复：等系统报告 PiP 可用后再启动，而不是创建完立刻 start
@@ -99,6 +104,7 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         pip = nil
         source = nil
         didStart = false
+        silence.stop()
         try? session?.setActive(false)
         session = nil
     }
@@ -159,20 +165,27 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         // 导致 isPictureInPicturePossible 永远 false、悬浮窗不出现。
         guard let jpeg = image.jpegData(compressionQuality: 0.8),
               let sample = sampleBufferFromJPEG(jpeg, size: size) else {
-            if !didReportLayerError { onStatus?("帧编码失败"); didReportLayerError = true }
+            onStatus?("帧编码失败")
             return
         }
+        // 显示层解码会话被系统中断（-11847）时，flush 重建会话并继续供帧即可恢复
         if displayLayer.status == .failed {
-            if !didReportLayerError {
-                onStatus?("显示层错误：\(String(describing: displayLayer.error))")
-                didReportLayerError = true
-            }
+            failedCount += 1
             displayLayer.flush()
-        } else if enqueuedFrames == 0 {
-            onStatus?("首帧已渲染，等待系统允许…")
+            onStatus?("显示层被系统中断，正在恢复（第 \(failedCount) 次）…")
         }
+        // 背压检查（critical）：layer 忙时丢帧，防止堆积压垮解码队列
+        guard displayLayer.isReadyForMoreMediaData else { return }
         displayLayer.enqueue(sample)
         enqueuedFrames += 1
+        if failedCount > 0 {
+            if !didReportRecovery {
+                didReportRecovery = true
+                onStatus?("渲染已恢复，等待系统允许画中画…")
+            }
+        } else if enqueuedFrames == 1 {
+            onStatus?("首帧已渲染，等待系统允许…")
+        }
     }
 
     /// 把 UIImage 编码成 JPEG 压缩帧，用 CMSampleBufferCreateReady 包装（参考官方 PiP 实现）
@@ -205,11 +218,11 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         }
         guard bs == kCMBlockBufferNoErr, let bb = block else { return nil }
 
-        // PTS 用相对时间，配合 timeRangeForPlayback 从 .zero 起算，系统才认为"有内容可播"
-        let elapsed = CACurrentMediaTime() - mediaClockStart
+        // 实时帧（直播）模式：时间戳全用 invalid，layer 收到即显示、保持最后一帧。
+        // 自管 PTS 时间轴一旦有间隙/重叠，解码会话就会被系统打断（-11847）。
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 2),
-            presentationTimeStamp: CMTime(seconds: elapsed, preferredTimescale: 600),
+            duration: .invalid,
+            presentationTimeStamp: .invalid,
             decodeTimeStamp: .invalid)
         var sampleSize = jpegData.count
         var sample: CMSampleBuffer?
@@ -244,9 +257,8 @@ extension OverlayPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
                                     setPlaying playing: Bool) {}
     func pictureInPictureControllerTimeRangeForPlayback(
         _ controller: AVPictureInPictureController) -> CMTimeRange {
-        // 直播式持续渲染：PTS 从 0 一直递增，时间范围必须覆盖它，
-        // 否则超过 1 秒后系统判定"无内容"，possible 变 false。
-        CMTimeRange(start: .zero, duration: CMTime(value: 3600, timescale: 1))
+        // 直播模式：返回 invalid 时间范围（无进度条概念，系统按持续直播处理）
+        return CMTimeRange(start: .invalid, duration: .invalid)
     }
     func pictureInPictureControllerIsPlaybackPaused(
         _ controller: AVPictureInPictureController) -> Bool { false }
@@ -256,5 +268,44 @@ extension OverlayPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
                                     skipByInterval skipInterval: CMTime,
                                     completion completionHandler: @escaping () -> Void) {
         completionHandler()
+    }
+}
+
+/// 无限循环播放静音音频，保住 AVAudioSession 不被系统中断。
+/// 没有真实音频在播时，playback 会话切后台几秒内会被系统回收，
+/// 连带打断 PiP 显示层的视频解码（-11847 Operation Interrupted）。
+final class SilencePlayer {
+    private var player: AVAudioPlayer?
+
+    func start() {
+        guard player == nil else { return }
+        guard let p = try? AVAudioPlayer(data: Self.silentWavData(seconds: 2)) else { return }
+        p.numberOfLoops = -1      // 无限循环
+        p.volume = 0.01           // 极小音量，避免被当作完全无声优化掉
+        p.prepareToPlay()
+        p.play()
+        player = p
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+    }
+
+    /// 程序生成一段全 0 的 16-bit 单声道 WAV
+    private static func silentWavData(seconds: Int) -> Data {
+        let sampleRate = 44100
+        let dataSize = sampleRate * seconds * 2
+        var data = Data()
+        func appendStr(_ s: String) { data.append(s.data(using: .ascii)!) }
+        func appendU32(_ v: UInt32) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func appendU16(_ v: UInt16) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        appendStr("RIFF"); appendU32(UInt32(36 + dataSize)); appendStr("WAVE")
+        appendStr("fmt "); appendU32(16); appendU16(1); appendU16(1)
+        appendU32(UInt32(sampleRate)); appendU32(UInt32(sampleRate * 2))
+        appendU16(2); appendU16(16)
+        appendStr("data"); appendU32(UInt32(dataSize))
+        data.append(contentsOf: [UInt8](repeating: 0, count: dataSize))
+        return data
     }
 }
