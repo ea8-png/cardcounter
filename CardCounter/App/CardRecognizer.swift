@@ -21,10 +21,23 @@ final class CardRecognizer {
     private static func load(_ name: String) -> [String: [Float]] {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
               let data = try? Data(contentsOf: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [Double]]
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [:] }
-        return obj.mapValues { $0.map(Float.init) }
+        // JSON 里模板可能是嵌套数组（24 行 × 24 列）或扁平数组（576 个数），
+        // 必须两种都兼容——此前只支持扁平格式，嵌套格式 cast 失败静默返回空模板 → 永远 0 命中
+        var out: [String: [Float]] = [:]
+        for (key, value) in obj {
+            if let flat = value as? [Double] {
+                out[key] = flat.map(Float.init)
+            } else if let rows = value as? [[Double]] {
+                out[key] = rows.flatMap { $0.map(Float.init) }
+            }
+        }
+        return out
     }
+
+    /// 诊断：已加载的模板个数（0 = JSON 没加载成功）
+    var templateCount: Int { handTemplates.count }
 
     // MARK: - 对外接口
 
