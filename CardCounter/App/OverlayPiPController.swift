@@ -13,40 +13,87 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     private var timer: Timer?
     private weak var state: GameState?
     private var session: AVAudioSession?
+    private var possibilityObservation: NSKeyValueObservation?
+    /// 幂等标志：防止重复点击把同一个 displayLayer 绑到多个 PiP 控制器（会崩溃）
+    private var didStart = false
+
+    deinit {
+        stop()
+    }
 
     func start(state: GameState) {
         self.state = state
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+
+        // 已启动过：只尝试显示，绝不重建控制器
+        guard !didStart else {
+            show()
+            return
+        }
+        didStart = true
 
         // PiP 需要在后台继续渲染，用 playback 类别保活
         session = AVAudioSession.sharedInstance()
         try? session?.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
         try? session?.setActive(true)
 
-        source = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: displayLayer,
-            playbackDelegate: self)
-        pip = AVPictureInPictureController(contentSource: source!)
-        pip?.delegate = self
-        pip?.canStartPictureInPictureAutomaticallyFromInline = true
+        // 先塞一帧：displayLayer 有内容后 ContentSource 才合法
+        render()
+
+        guard let src = AVPictureInPictureController.ContentSource(
+                sampleBufferDisplayLayer: displayLayer,
+                playbackDelegate: self) else {
+            didStart = false
+            return
+        }
+        source = src
+
+        let controller = AVPictureInPictureController(contentSource: src)
+        controller.delegate = self
+        // 不用 inline 自动启动：改由 KVO 在 possible 为 true 时启动，
+        // 否则在 possible == false 时强行 startPictureInPicture() 会被系统忽略（第一下没反应）
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
+        pip = controller
+
+        // 关键修复：等系统报告 PiP 可用后再启动，而不是创建完立刻 start
+        possibilityObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial]) { [weak self] ctrl, _ in
+            guard let self = self, ctrl.isPictureInPicturePossible, !ctrl.isPictureInPictureActive else { return }
+            self.startPipOnMain(ctrl)
+        }
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.render()
         }
-        render()
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
-        pip?.stopPictureInPicture()
+        possibilityObservation?.invalidate()
+        possibilityObservation = nil
+        if pip?.isPictureInPictureActive == true {
+            pip?.stopPictureInPicture()
+        }
         pip = nil
+        source = nil
+        didStart = false
         try? session?.setActive(false)
+        session = nil
     }
 
     func show() {
-        guard let pip = pip, pip.isPictureInPictureActive == false else { return }
-        pip.startPictureInPicture()
+        guard let pip = pip else { return }
+        // possible 为 false 时不强行启动，等 KVO 回调
+        guard pip.isPictureInPicturePossible, !pip.isPictureInPictureActive else { return }
+        startPipOnMain(pip)
+    }
+
+    private func startPipOnMain(_ controller: AVPictureInPictureController) {
+        if Thread.isMainThread {
+            controller.startPictureInPicture()
+        } else {
+            DispatchQueue.main.async { controller.startPictureInPicture() }
+        }
     }
 
     /// 把当前记牌状态画成一张 600x160 的图，推给 PiP 显示层

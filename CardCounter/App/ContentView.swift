@@ -6,6 +6,7 @@ struct ContentView: View {
     @StateObject private var state = GameState()
     @StateObject private var receiver: FrameReceiver
     @State private var overlay = OverlayPiPController()
+    @State private var overlayOn = false
     @State private var showManual = false
 
     init() {
@@ -83,10 +84,16 @@ struct ContentView: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
                     }
 
-                    // 悬浮层开关
-                    Button("启动悬浮记牌器（画中画）") {
-                        overlay.start(state: state)
-                        overlay.show()
+                    // 悬浮层开关（幂等：重复点击不会重建 PiP 控制器）
+                    Button(overlayOn ? "关闭悬浮记牌器" : "启动悬浮记牌器（画中画）") {
+                        if overlayOn {
+                            overlay.stop()
+                            overlayOn = false
+                        } else {
+                            overlay.start(state: state)
+                            overlay.show()
+                            overlayOn = true
+                        }
                     }
                     .buttonStyle(.borderedProminent)
 
