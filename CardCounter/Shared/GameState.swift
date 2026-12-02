@@ -10,6 +10,20 @@ final class GameState: ObservableObject {
     @Published var remaining: [String: Int] = Deck.full()
     @Published var isRecording = false
     @Published var lastUpdate: Date?
+    /// 牌副数：1 = 54 张（单副），2 = 108 张（两副牌玩法，每点数 8 张、双王各 2 张）
+    @Published var deckCount = 1 {
+        didSet { if deckCount != oldValue { newGame() } }
+    }
+    var totalCards: Int { 54 * deckCount }
+
+    /// 按副数生成整副牌
+    private func fullDeck() -> [String: Int] {
+        var d = [String: Int]()
+        for r in Deck.ranks { d[r] = 4 * deckCount }
+        d["BJ"] = deckCount   // 大王
+        d["SJ"] = deckCount   // 小王
+        return d
+    }
 
     /// 每个座位当前画面上的牌（签名），用于避免同一手牌停留时重复计数
     private var currentSignature: [Seat: [String]] = [:]
@@ -17,7 +31,7 @@ final class GameState: ObservableObject {
     func newGame() {
         initialHand = []
         plays = [.left: [], .selfPlayer: [], .right: []]
-        remaining = Deck.full()
+        remaining = fullDeck()
         currentSignature = [:]
         lastUpdate = nil
     }
@@ -67,7 +81,7 @@ final class GameState: ObservableObject {
 
     /// 剩余 = 整副牌 - 自己的手牌 - 三家出过的牌
     func recalculate() {
-        var seen = Deck.full()
+        var seen = fullDeck()
         func consume(_ r: String) {
             if seen[r, default: 0] > 0 { seen[r, default: 0] -= 1 }
         }
