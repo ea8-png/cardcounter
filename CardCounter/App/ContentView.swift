@@ -27,9 +27,9 @@ struct ContentView: View {
                         .offset(x: -200, y: 0)
                     Text("点「启动悬浮记牌器」会自动开启录屏；若系统弹出确认框，点「开始广播」即可")
                         .font(.caption).foregroundColor(.secondary)
-                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 首帧手牌 \(receiver.lastHandCount) 张")
+                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 帧 \(receiver.frameDims.isEmpty ? "?" : receiver.frameDims) · 手牌 \(receiver.lastHandCount) 张(最高分 \(String(format: "%.2f", receiver.handBestScore))/0.80)")
                         .font(.caption2)
-                        .foregroundColor(receiver.framesReceived > 0 ? .green : .orange)
+                        .foregroundColor(receiver.framesReceived > 0 ? (receiver.lastHandCount > 0 ? .green : .orange) : .orange)
 
                     // 剩余牌
                     VStack(alignment: .leading, spacing: 8) {
