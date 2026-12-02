@@ -15,6 +15,11 @@ final class FrameReceiver: ObservableObject {
     @Published var frameDims = ""
     /// 诊断：手牌模板匹配最高分（阈值 0.80，接近说明差一点，很低说明画面根本不对）
     @Published var handBestScore: Float = 0
+    /// 诊断：历史最高分（切回 App 后不会被新帧覆盖）
+    @Published var bestScoreEver: Float = 0
+    /// 诊断：历史最高分那一帧的画面快照（App 页面里直接显示，可截图给开发者分析）
+    @Published var previewImage: UIImage?
+    @Published var bestFrameDims = ""
     private let recognizer = CardRecognizer()
     private var observerToken: Any?
     private var isFirstFrame = true
@@ -120,6 +125,16 @@ final class FrameReceiver: ObservableObject {
                 // 开局：识别自己的手牌
                 let hand = self.recognizer.recognizeHand(in: image)
                 let best = self.recognizer.lastBestScore
+                // 记录历史最高分那一帧的画面：切回 App 后诊断行不会被 App 界面帧覆盖
+                if best > self.bestScoreEver {
+                    self.bestScoreEver = best
+                    let bestDims = dims
+                    let bestImg = image
+                    DispatchQueue.main.async {
+                        self.bestFrameDims = bestDims
+                        self.previewImage = bestImg
+                    }
+                }
                 DispatchQueue.main.async {
                     self.lastHandCount = hand.count
                     self.handBestScore = best
@@ -142,5 +157,8 @@ final class FrameReceiver: ObservableObject {
 
     func reset() {
         isFirstFrame = true
+        bestScoreEver = 0
+        previewImage = nil
+        bestFrameDims = ""
     }
 }
