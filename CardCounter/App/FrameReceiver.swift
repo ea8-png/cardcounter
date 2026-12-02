@@ -11,6 +11,10 @@ final class FrameReceiver: ObservableObject {
     @Published var lastHandCount = 0
     /// 诊断：录屏扩展是否启动过（false = 没用扩展录 / 扩展没被选中）
     @Published var extensionStarted = false
+    /// 诊断：最近一帧的像素尺寸（如 "1000x562"）
+    @Published var frameDims = ""
+    /// 诊断：手牌模板匹配最高分（阈值 0.80，接近说明差一点，很低说明画面根本不对）
+    @Published var handBestScore: Float = 0
     private let recognizer = CardRecognizer()
     private var observerToken: Any?
     private var isFirstFrame = true
@@ -66,12 +70,20 @@ final class FrameReceiver: ObservableObject {
             guard let self = self,
                   let path = Config.latestFrameURL?.path,
                   let image = UIImage(contentsOfFile: path) else { return }
-            DispatchQueue.main.async { self.framesReceived += 1 }
+            let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
+            DispatchQueue.main.async {
+                self.framesReceived += 1
+                self.frameDims = dims
+            }
 
             if self.isFirstFrame {
                 // 开局：识别自己的手牌
                 let hand = self.recognizer.recognizeHand(in: image)
-                DispatchQueue.main.async { self.lastHandCount = hand.count }
+                let best = self.recognizer.lastBestScore
+                DispatchQueue.main.async {
+                    self.lastHandCount = hand.count
+                    self.handBestScore = best
+                }
                 if !hand.isEmpty {
                     DispatchQueue.main.async {
                         self.state.setInitialHand(hand)
