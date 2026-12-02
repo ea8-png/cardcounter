@@ -71,9 +71,14 @@ struct CardRecognizer {
                         width: roi.width * W, height: roi.height * H)
         guard let crop = cg.cropping(to: px) else { return [] }
 
+        // 模板按 1334x750 标定；广播扩展会降采样（0.75 倍 -> 1000x562），
+        // 必须按输入宽度比例换算模板像素尺寸，否则滑窗窗口与实际字比例不符 -> 永远 0 命中
+        let calibW: CGFloat = 1334
+        let s = W / calibW
+
         // 把 ROI 缩放到「模板尺寸」的网格：每个候选窗口对应 24x24
-        let gw = Int(CGFloat(24) * px.width / size.width)
-        let gh = Int(CGFloat(24) * px.height / size.height)
+        let gw = Int(CGFloat(24) * px.width / (size.width * s))
+        let gh = Int(CGFloat(24) * px.height / (size.height * s))
         guard gw > 24, gh > 24,
               let buf = grayBuffer(crop, width: gw, height: gh) else { return [] }
 
@@ -103,13 +108,13 @@ struct CardRecognizer {
             }
         }
 
-        // NMS：同一张牌只保留一个点数字数
+        // NMS：同一张牌只保留一个点数字数（minDX/minDY 也按标定比例换算）
         raw.sort { $0.score > $1.score }
         var kept: [Hit] = []
         for h in raw {
             let clash = kept.contains { k in
-                abs(h.centerX - k.centerX) * px.width < minDX &&
-                abs(h.centerY - k.centerY) * px.height < minDY
+                abs(h.centerX - k.centerX) * px.width < minDX * s &&
+                abs(h.centerY - k.centerY) * px.height < minDY * s
             }
             if !clash { kept.append(h) }
         }
