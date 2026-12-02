@@ -1,0 +1,12 @@
+name: Runner Probe (diagnostic)
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  probe-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hello
+        run: echo "ubuntu runner works at $(date -u)"
