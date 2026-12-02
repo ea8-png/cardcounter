@@ -15,6 +15,8 @@ final class FrameReceiver: ObservableObject {
     @Published var frameDims = ""
     /// 诊断：手牌模板匹配最高分（阈值 0.80，接近说明差一点，很低说明画面根本不对）
     @Published var handBestScore: Float = 0
+    /// 诊断：已加载模板个数（0 = JSON 没加载成功，会精确 0 命中）
+    @Published var tplCount = 0
     /// 诊断：历史最高分（切回 App 后不会被新帧覆盖）
     @Published var bestScoreEver: Float = 0
     /// 诊断：历史最高分那一帧的画面快照（App 页面里直接显示，可截图给开发者分析）
@@ -119,6 +121,7 @@ final class FrameReceiver: ObservableObject {
             DispatchQueue.main.async {
                 self.framesReceived += 1
                 self.frameDims = dims
+                if self.framesReceived == 1 { self.tplCount = self.recognizer.templateCount }
             }
 
             if self.isFirstFrame {
