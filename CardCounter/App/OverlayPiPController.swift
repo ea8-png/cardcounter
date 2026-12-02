@@ -16,6 +16,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     private var possibilityObservation: NSKeyValueObservation?
     /// 幂等标志：防止重复点击把同一个 displayLayer 绑到多个 PiP 控制器（会崩溃）
     private var didStart = false
+    /// 状态回调：把 PiP 启动进度显示在界面上，便于诊断"悬浮窗没出现"
+    var onStatus: ((String) -> Void)?
 
     deinit {
         stop()
@@ -23,14 +25,19 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
 
     func start(state: GameState) {
         self.state = state
-        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            onStatus?("此设备不支持画中画")
+            return
+        }
 
         // 已启动过：只尝试显示，绝不重建控制器
         guard !didStart else {
+            onStatus?("重新启动中…")
             show()
             return
         }
         didStart = true
+        onStatus?("初始化音频会话…")
 
         // PiP 需要在后台继续渲染，用 playback 类别保活
         session = AVAudioSession.sharedInstance()
@@ -54,8 +61,17 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
 
         // 关键修复：等系统报告 PiP 可用后再启动，而不是创建完立刻 start
         possibilityObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial]) { [weak self] ctrl, _ in
-            guard let self = self, ctrl.isPictureInPicturePossible, !ctrl.isPictureInPictureActive else { return }
-            self.startPipOnMain(ctrl)
+            guard let self = self else { return }
+            if ctrl.isPictureInPictureActive {
+                self.onStatus?("悬浮中 ✅")
+                return
+            }
+            if ctrl.isPictureInPicturePossible {
+                self.onStatus?("系统已允许，启动画中画…")
+                self.startPipOnMain(ctrl)
+            } else {
+                self.onStatus?("等待系统允许（请切到后台/游戏）…")
+            }
         }
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -171,6 +187,19 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                                            formatDescription: fmt, sampleTiming: &timing,
                                            sampleBufferOut: &sample)
         return sample
+    }
+}
+
+extension OverlayPiPController {
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        onStatus?("悬浮中 ✅")
+    }
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        onStatus?("已停止（点按钮可重新启动）")
+    }
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        onStatus?("启动失败：\(error.localizedDescription)")
     }
 }
 

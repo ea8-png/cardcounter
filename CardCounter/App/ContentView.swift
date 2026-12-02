@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var overlay = OverlayPiPController()
     @State private var overlayOn = false
     @State private var showManual = false
+    @State private var overlayStatus = "未启动"
 
     init() {
         let s = GameState()
@@ -88,14 +89,22 @@ struct ContentView: View {
                     Button(overlayOn ? "关闭悬浮记牌器" : "启动悬浮记牌器（画中画）") {
                         if overlayOn {
                             overlay.stop()
+                            overlay.onStatus = nil
+                            overlayStatus = "未启动"
                             overlayOn = false
                         } else {
+                            overlay.onStatus = { s in
+                                DispatchQueue.main.async { overlayStatus = s }
+                            }
                             overlay.start(state: state)
                             overlay.show()
                             overlayOn = true
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    Text("状态：\(overlayStatus)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
 
                     HStack {
                         Button("手动记牌") { showManual = true }
