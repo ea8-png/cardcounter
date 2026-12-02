@@ -26,6 +26,9 @@ struct ContentView: View {
                             .frame(height: 44)
                         Text("点上面按钮开始录屏，切到游戏即可自动记牌")
                             .font(.caption).foregroundColor(.secondary)
+                        Text("录屏诊断：已收 \(receiver.framesReceived) 帧 · 首帧手牌 \(receiver.lastHandCount) 张")
+                            .font(.caption2)
+                            .foregroundColor(receiver.framesReceived > 0 ? .green : .orange)
                     }
                     .padding()
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
