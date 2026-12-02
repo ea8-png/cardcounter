@@ -101,7 +101,7 @@ final class FrameReceiver: ObservableObject {
         ctx.rotate(by: clockwise ? -.pi / 2 : .pi / 2)
         ctx.draw(cg, in: CGRect(x: -CGFloat(cg.width) / 2, y: -CGFloat(cg.height) / 2,
                                 width: CGFloat(cg.width), height: CGFloat(cg.height)))
-        return ctx.makeCGImage() ?? cg
+        return ctx.makeImage() ?? cg
     }
 
     private func onFrame() {
