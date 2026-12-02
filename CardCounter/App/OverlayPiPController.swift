@@ -18,6 +18,11 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     private var didStart = false
     /// 状态回调：把 PiP 启动进度显示在界面上，便于诊断"悬浮窗没出现"
     var onStatus: ((String) -> Void)?
+    /// 已经成功入队的帧数（用于诊断显示层是否真的在渲染）
+    private var enqueuedFrames = 0
+    private var didReportLayerError = false
+    /// 媒体时间轴起点：帧 PTS 用它做相对时间，和 timeRangeForPlayback 的 .zero 对齐
+    private var mediaClockStart: CFTimeInterval = CACurrentMediaTime()
 
     deinit {
         stop()
@@ -37,6 +42,9 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             return
         }
         didStart = true
+        didReportLayerError = false
+        enqueuedFrames = 0
+        mediaClockStart = CACurrentMediaTime()
         onStatus?("初始化音频会话…")
 
         // PiP 需要在后台继续渲染，用 playback 类别保活
@@ -74,9 +82,10 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             }
         }
 
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.render()
         }
+        RunLoop.main.add(timer!, forMode: .common)
     }
 
     func stop() {
@@ -145,47 +154,74 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             }
         }
 
-        guard let buffer = pixelBuffer(from: image),
-              let sample = sampleBuffer(from: buffer) else { return }
+        // 关键修复：PiP 的 displayLayer 只可靠支持压缩帧（JPEG/H.264）。
+        // 之前用未压缩 CVPixelBuffer + host clock 的绝对 PTS，layer 实际不渲染，
+        // 导致 isPictureInPicturePossible 永远 false、悬浮窗不出现。
+        guard let jpeg = image.jpegData(compressionQuality: 0.8),
+              let sample = sampleBufferFromJPEG(jpeg, size: size) else {
+            if !didReportLayerError { onStatus?("帧编码失败"); didReportLayerError = true }
+            return
+        }
+        if displayLayer.status == .failed {
+            if !didReportLayerError {
+                onStatus?("显示层错误：\(String(describing: displayLayer.error))")
+                didReportLayerError = true
+            }
+            displayLayer.flush()
+        } else if enqueuedFrames == 0 {
+            onStatus?("首帧已渲染，等待系统允许…")
+        }
         displayLayer.enqueue(sample)
+        enqueuedFrames += 1
     }
 
-    private func pixelBuffer(from image: UIImage) -> CVPixelBuffer? {
-        let w = Int(image.size.width), h = Int(image.size.height)
-        var pb: CVPixelBuffer?
-        let attrs: [CFString: Any] = [
-            kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true
-        ]
-        let status = CVPixelBufferCreate(kCFAllocatorDefault, w, h,
-                                         kCVPixelFormatType_32ARGB,
-                                         attrs as CFDictionary, &pb)
-        guard status == kCVReturnSuccess, let pb = pb else { return nil }
-        CVPixelBufferLockBaseAddress(pb, [])
-        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb),
-                            width: w, height: h,
-                            bitsPerComponent: 8,
-                            bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
-                            space: CGColorSpaceCreateDeviceRGB(),
-                            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue)
-        ctx?.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return pb
-    }
+    /// 把 UIImage 编码成 JPEG 压缩帧，用 CMSampleBufferCreateReady 包装（参考官方 PiP 实现）
+    private func sampleBufferFromJPEG(_ jpegData: Data, size: CGSize) -> CMSampleBuffer? {
+        var format: CMFormatDescription?
+        let st = CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            codecType: kCMVideoCodecType_JPEG,
+            width: Int32(size.width), height: Int32(size.height),
+            extensions: nil, formatDescriptionOut: &format)
+        guard st == noErr, let fmt = format else { return nil }
 
-    private func sampleBuffer(from pb: CVPixelBuffer) -> CMSampleBuffer? {
-        var fmt: CMFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pb,
-                                                     formatDescriptionOut: &fmt)
-        guard let fmt = fmt else { return nil }
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 2),
-                                        presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
-                                        decodeTimeStamp: .invalid)
+        let data = NSMutableData(data: jpegData)
+        var source = CMBlockBufferCustomBlockSource()
+        source.refCon = Unmanaged.passRetained(data).toOpaque()
+        source.FreeBlock = { refCon, _, _ in
+            guard let rc = refCon else { return }
+            Unmanaged<NSMutableData>.fromOpaque(rc).release()
+        }
+        var block: CMBlockBuffer?
+        let bs = withUnsafeMutablePointer(to: &source) { src in
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: data.mutableBytes,
+                blockLength: data.length,
+                blockAllocator: kCFAllocatorNull,
+                customBlockSource: src,
+                offsetToData: 0, dataLength: data.length, flags: 0,
+                blockBufferOut: &block)
+        }
+        guard bs == kCMBlockBufferNoErr, let bb = block else { return nil }
+
+        // PTS 用相对时间，配合 timeRangeForPlayback 从 .zero 起算，系统才认为"有内容可播"
+        let elapsed = CACurrentMediaTime() - mediaClockStart
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 2),
+            presentationTimeStamp: CMTime(seconds: elapsed, preferredTimescale: 600),
+            decodeTimeStamp: .invalid)
+        var sampleSize = jpegData.count
         var sample: CMSampleBuffer?
-        CMSampleBufferCreateForImageBuffer(allocator: nil, imageBuffer: pb, dataReady: true,
-                                           makeDataReadyCallback: nil, refcon: nil,
-                                           formatDescription: fmt, sampleTiming: &timing,
-                                           sampleBufferOut: &sample)
+        let ss = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: bb,
+            formatDescription: fmt,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sample)
+        guard ss == noErr else { return nil }
         return sample
     }
 }
@@ -208,7 +244,9 @@ extension OverlayPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
                                     setPlaying playing: Bool) {}
     func pictureInPictureControllerTimeRangeForPlayback(
         _ controller: AVPictureInPictureController) -> CMTimeRange {
-        CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+        // 直播式持续渲染：PTS 从 0 一直递增，时间范围必须覆盖它，
+        // 否则超过 1 秒后系统判定"无内容"，possible 变 false。
+        CMTimeRange(start: .zero, duration: CMTime(value: 3600, timescale: 1))
     }
     func pictureInPictureControllerIsPlaybackPaused(
         _ controller: AVPictureInPictureController) -> Bool { false }
