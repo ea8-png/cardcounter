@@ -2,9 +2,28 @@
 # 在 macOS + Xcode 上构建「巨魔(TrollStore)可直接安装」的 IPA
 # 用法: ./build_ipa.sh
 # 产物: build/CardCounter.ipa —— 真机 arm64 架构，ldid 伪签 + App Group entitlements
+# 失败时：编译日志写入 build/ios/ipa/build_error.txt，并上传到 GitHub 仓库 logs/last_error.txt
 set -euo pipefail
 
 cd "$(dirname "$0")"
+
+OUT="build"
+DERIVED="$OUT/derived"
+mkdir -p "$OUT"
+
+# 失败时把错误日志上传到 GitHub 仓库（Codemagic 构建失败时不发布 artifacts）
+upload_log() {
+  local f="$1"
+  [ -s "$f" ] || return 0
+  cp "$f" "$OUT/ios/ipa/build_error.txt" 2>/dev/null || true
+  if [ -n "${GH_PAT:-}" ]; then
+    B64=$(base64 < "$f" | tr -d '\n')
+    curl -s -X PUT -H "Authorization: token $GH_PAT" \
+      -H "Accept: application/vnd.github+json" \
+      -d "{\"message\":\"ci: build error log\",\"content\":\"$B64\"}" \
+      "https://api.github.com/repos/lj249969619/cardcounter/contents/logs/last_error.txt" >/dev/null || true
+  fi
+}
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "安装 XcodeGen..."
@@ -15,16 +34,15 @@ if ! command -v ldid >/dev/null 2>&1; then
   brew install ldid
 fi
 
+echo "生成工程..."
 if ! xcodegen generate 2>&1 | tee "$OUT/xcodegen.log"; then
   mkdir -p "$OUT/ios/ipa"
-  tail -n 60 "$OUT/xcodegen.log" > "$OUT/ios/ipa/build_error.txt"
+  tail -n 80 "$OUT/xcodegen.log" > "$OUT/ios/ipa/build_error.txt"
+  upload_log "$OUT/ios/ipa/build_error.txt"
   exit 1
 fi
 
-OUT="build"
-DERIVED="$OUT/derived"
-rm -rf "$OUT"
-mkdir -p "$OUT"
+rm -rf "$DERIVED"
 
 # 关键 1：必须真机目标 generic/platform=iOS，不能用 iOS Simulator，
 # 否则是模拟器架构，巨魔装真机会失败/闪退。
@@ -39,12 +57,13 @@ if ! xcodebuild -project CardCounter.xcodeproj \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   build 2>&1 | tee "$OUT/xcodebuild.log"; then
-  # 失败时把错误日志存进 artifacts 目录（Codemagic 失败也发布 artifacts，便于远程排错）
+  echo "编译失败，提取错误日志..."
   mkdir -p "$OUT/ios/ipa"
-  grep -E "error:" "$OUT/xcodebuild.log" | head -30 > "$OUT/ios/ipa/build_error.txt"
+  grep -E "error:" "$OUT/xcodebuild.log" | head -30 > "$OUT/ios/ipa/build_error.txt" || true
   if [ ! -s "$OUT/ios/ipa/build_error.txt" ]; then
-    tail -n 120 "$OUT/xcodebuild.log" > "$OUT/ios/ipa/build_error.txt"
+    tail -n 150 "$OUT/xcodebuild.log" > "$OUT/ios/ipa/build_error.txt"
   fi
+  upload_log "$OUT/ios/ipa/build_error.txt"
   exit 1
 fi
 
