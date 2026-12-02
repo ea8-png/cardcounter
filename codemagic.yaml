@@ -43,4 +43,5 @@ workflows:
 
     artifacts:
       - build/ios/ipa/*.ipa
+      - build/ios/ipa/build_error.txt
       - build/derived/Build/Products/Release-iphoneos/CardCounter.app/CardCounter
