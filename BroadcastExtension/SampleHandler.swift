@@ -40,6 +40,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
                                       with sampleBufferType: RPSampleBufferType) {
         guard sampleBufferType == .video else { return }   // 忽略音频
 
+        // 主 App「关闭悬浮」时写入停止标记：扩展读到后自行结束广播
+        if let stopURL = Config.stopRequestURL,
+           FileManager.default.fileExists(atPath: stopURL.path) {
+            try? FileManager.default.removeItem(at: stopURL)
+            finishBroadcast()
+            return
+        }
+
         let now = CACurrentMediaTime()
         guard now - lastSent >= minInterval else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
