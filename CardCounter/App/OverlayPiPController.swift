@@ -143,17 +143,23 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         }
     }
 
-    /// 把当前记牌状态画成一张 600x160 的图，推给 PiP 显示层
+    /// 把当前记牌状态画成一张 600x120 的图，推给 PiP 显示层
     private func render() {
         guard let state = state else { return }
-        let size = CGSize(width: 600, height: 160)
-        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+        let size = CGSize(width: 600, height: 120)
+        // 关键修复（黑屏真凶）：UIGraphicsImageRenderer 默认按主屏幕倍率（2x/3x）输出，
+        // JPEG 实际像素是 1200x240/1800x360，而格式描述声明的是 600x120 ——
+        // 尺寸不匹配导致 VideoToolbox 解码失败、PiP 永远黑屏。强制 scale=1 使像素与声明一致。
+        let rfmt = UIGraphicsImageRendererFormat()
+        rfmt.scale = 1
+        rfmt.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: rfmt).image { ctx in
             // 必须完全不透明：JPEG 无 alpha 通道，半透明底色合成后可能输出纯黑帧
             UIColor(red: 0.04, green: 0.09, blue: 0.18, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
             let title = "记牌器  ·  已见 \(state.seenCount)/54"
-            (title as NSString).draw(at: CGPoint(x: 12, y: 8),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+            (title as NSString).draw(at: CGPoint(x: 10, y: 4),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 13, weight: .semibold),
                                  .foregroundColor: UIColor.white])
             let ranks = Deck.ranks + ["BJ", "SJ"]
             let cellW: CGFloat = 39
@@ -161,22 +167,22 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                 let x = CGFloat(i) * cellW + 8
                 let label = r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
                 let n = state.remaining[r] ?? 0
-                (label as NSString).draw(in: CGRect(x: x, y: 32, width: cellW - 4, height: 14),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 11),
+                (label as NSString).draw(in: CGRect(x: x, y: 22, width: cellW - 4, height: 12),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 10),
                                      .foregroundColor: UIColor.lightGray])
-                (String(n) as NSString).draw(in: CGRect(x: x, y: 46, width: cellW - 4, height: 20),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 17, weight: .bold),
+                (String(n) as NSString).draw(in: CGRect(x: x, y: 34, width: cellW - 4, height: 18),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .bold),
                                      .foregroundColor: n == 0 ? UIColor.systemRed : UIColor.white])
             }
-            var y: CGFloat = 76
+            var y: CGFloat = 56
             for seat in Seat.allCases {
                 let list = state.plays[seat] ?? []
                 let text = list.map { $0.rank }.joined(separator: " ")
                 let line = "\(seat.label): \(text.isEmpty ? "-" : text)"
-                (line as NSString).draw(in: CGRect(x: 12, y: y, width: 580, height: 16),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 12),
+                (line as NSString).draw(in: CGRect(x: 10, y: y, width: 580, height: 14),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 10),
                                      .foregroundColor: UIColor.white])
-                y += 22
+                y += 18
             }
         }
 
