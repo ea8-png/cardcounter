@@ -4,20 +4,19 @@ enum Config {
     // 改成你自己的 App Group ID（主 App 和扩展都要填同一个）
     static let appGroupID = "group.com.example.cardcounter"
 
-    static var container: URL {
-        guard let url = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroupID) else {
-            fatalError("App Group 未配置：\(appGroupID)")
-        }
-        return url
+    /// App Group 容器：拿不到时返回 nil。
+    /// 注意：扩展里绝不能 fatalError——那会直接崩掉广播进程（表现为录屏静默中断、收不到任何帧）
+    static var container: URL? {
+        FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroupID)
     }
+    static var latestFrameURL: URL? { container?.appendingPathComponent("latest_frame.jpg") }
 
-    static var latestFrameURL: URL { container.appendingPathComponent("latest_frame.jpg") }
-    static var commandURL: URL { container.appendingPathComponent("command.json") }
-    static var stateURL: URL { container.appendingPathComponent("state.json") }
-
-    // Darwin 通知名：扩展写完帧后通知主 App 读取
+    // Darwin 通知名
     static let frameNotification = "com.example.cardcounter.newframe"
+    /// 扩展启动心跳：主 App 据此显示"扩展已启动"，区分"没用扩展录"与"扩展启动即崩"
+    static let startedNotification = "com.example.cardcounter.started"
+    static let finishedNotification = "com.example.cardcounter.finished"
 }
 
 // 主机位：三人斗地主中，左/中/右三个出牌位
