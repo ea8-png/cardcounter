@@ -27,16 +27,50 @@ struct ContentView: View {
                         .offset(x: -200, y: 0)
                     Text("点「启动悬浮记牌器」会自动开启录屏；若系统弹出确认框，点「开始广播」即可")
                         .font(.caption).foregroundColor(.secondary)
-                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 帧 \(receiver.frameDims.isEmpty ? "?" : receiver.frameDims) · 手牌 \(receiver.lastHandCount) 张(最高分 \(String(format: "%.2f", receiver.handBestScore))/0.80)")
+                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 帧 \(receiver.frameDims.isEmpty ? "?" : receiver.frameDims) · 手牌 \(receiver.lastHandCount) 张(本帧分 \(String(format: "%.2f", receiver.handBestScore)) · 历史最高 \(String(format: "%.2f", receiver.bestScoreEver))/0.80)")
                         .font(.caption2)
                         .foregroundColor(receiver.framesReceived > 0 ? (receiver.lastHandCount > 0 ? .green : .orange) : .orange)
+
+                    // 最佳帧快照：历史最高分那一帧的画面（切回 App 不会被覆盖），红框 = 手牌识别区域
+                    if let img = receiver.previewImage {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("最佳帧快照（帧 \(receiver.bestFrameDims)，历史最高分 \(String(format: "%.2f", receiver.bestScoreEver))）")
+                                .font(.caption2).foregroundColor(.secondary)
+                            Image(uiImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .overlay(
+                                    GeometryReader { geo in
+                                        Path { p in
+                                            p.addRect(CGRect(x: geo.size.width * 0.09,
+                                                             y: geo.size.height * 0.627,
+                                                             width: geo.size.width * 0.90,
+                                                             height: geo.size.height * 0.306))
+                                        }
+                                        .stroke(Color.red, lineWidth: 2)
+                                    }
+                                )
+                                .cornerRadius(6)
+                            Text("红框内应有你的手牌角标数字；若快照不是牌局画面或红框位置不对，把这张截图发给开发者")
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                        .padding()
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
+                    }
+
+                    // 牌副数
+                    Picker("牌副数", selection: $state.deckCount) {
+                        Text("1副牌(54张)").tag(1)
+                        Text("2副牌(108张)").tag(2)
+                    }
+                    .pickerStyle(.segmented)
 
                     // 剩余牌
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("剩余牌").font(.headline)
                             Spacer()
-                            Text("已见 \(state.seenCount)/54").font(.caption).foregroundColor(.secondary)
+                            Text("已见 \(state.seenCount)/\(state.totalCards)").font(.caption).foregroundColor(.secondary)
                         }
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 6) {
                             ForEach(Deck.ranks + ["BJ", "SJ"], id: \.self) { r in
