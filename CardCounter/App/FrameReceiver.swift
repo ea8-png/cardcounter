@@ -5,6 +5,10 @@ import Combine
 /// 监听扩展的 Darwin 通知，读取 App Group 里的最新帧，跑识别，喂给 GameState。
 final class FrameReceiver: ObservableObject {
     let state: GameState
+    /// 诊断：累计收到的帧数（0 = 录屏没启动或扩展没跑）
+    @Published var framesReceived = 0
+    /// 诊断：最近一帧识别到的手牌张数（0 且帧数在涨 = 模板与游戏不匹配）
+    @Published var lastHandCount = 0
     private let recognizer = CardRecognizer()
     private var observerToken: Any?
     private var isFirstFrame = true
@@ -39,10 +43,12 @@ final class FrameReceiver: ObservableObject {
         queue.async { [weak self] in
             guard let self = self,
                   let image = UIImage(contentsOfFile: Config.latestFrameURL.path) else { return }
+            DispatchQueue.main.async { self.framesReceived += 1 }
 
             if self.isFirstFrame {
                 // 开局：识别自己的手牌
                 let hand = self.recognizer.recognizeHand(in: image)
+                DispatchQueue.main.async { self.lastHandCount = hand.count }
                 if !hand.isEmpty {
                     DispatchQueue.main.async {
                         self.state.setInitialHand(hand)
