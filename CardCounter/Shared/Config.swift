@@ -11,6 +11,8 @@ enum Config {
             forSecurityApplicationGroupIdentifier: appGroupID)
     }
     static var latestFrameURL: URL? { container?.appendingPathComponent("latest_frame.jpg") }
+    /// 停止录屏请求：主 App 写入此文件，扩展读到后自行结束广播（iOS 无公开 API 从 App 端停止录屏）
+    static var stopRequestURL: URL? { container?.appendingPathComponent("stop_request.txt") }
 
     // Darwin 通知名
     static let frameNotification = "com.example.cardcounter.newframe"
