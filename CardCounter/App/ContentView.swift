@@ -27,7 +27,7 @@ struct ContentView: View {
                         .offset(x: -200, y: 0)
                     Text("点「启动悬浮记牌器」会自动开启录屏；若系统弹出确认框，点「开始广播」即可")
                         .font(.caption).foregroundColor(.secondary)
-                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 帧 \(receiver.frameDims.isEmpty ? "?" : receiver.frameDims) · 手牌 \(receiver.lastHandCount) 张(本帧分 \(String(format: "%.2f", receiver.handBestScore)) · 历史最高 \(String(format: "%.2f", receiver.bestScoreEver))/0.80)")
+                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 帧 \(receiver.frameDims.isEmpty ? "?" : receiver.frameDims) · 模板 \(receiver.tplCount) 个 · 手牌 \(receiver.lastHandCount) 张(本帧分 \(String(format: "%.2f", receiver.handBestScore)) · 历史最高 \(String(format: "%.2f", receiver.bestScoreEver))/0.80)")
                         .font(.caption2)
                         .foregroundColor(receiver.framesReceived > 0 ? (receiver.lastHandCount > 0 ? .green : .orange) : .orange)
 
@@ -121,12 +121,16 @@ struct ContentView: View {
                     }
 
                     // 悬浮层开关（幂等：重复点击不会重建 PiP 控制器）
-                    Button(overlayOn ? "关闭悬浮记牌器" : "启动悬浮记牌器 + 录屏") {
+                    Button(overlayOn ? "关闭悬浮记牌器（同时停止录屏）" : "启动悬浮记牌器 + 录屏") {
                         if overlayOn {
                             overlay.stop()
                             overlay.onStatus = nil
                             overlayStatus = "未启动"
                             overlayOn = false
+                            // 写停止标记：广播扩展读到后自行 finishBroadcast 结束录屏
+                            if let url = Config.stopRequestURL {
+                                try? "stop".write(to: url, atomically: true, encoding: .utf8)
+                            }
                         } else {
                             overlay.onStatus = { s in
                                 DispatchQueue.main.async { overlayStatus = s }
