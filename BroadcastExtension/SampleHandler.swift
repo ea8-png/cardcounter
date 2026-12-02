@@ -14,13 +14,27 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastStarted(withSetupInfo setupInfo: [String : NSObject]?) {
         lastSent = 0
+        // 心跳：通知主 App "扩展已启动"，用于诊断"已收 0 帧"是没用扩展还是扩展崩了
+        if let url = Config.container?.appendingPathComponent("broadcast_started.txt") {
+            try? "started \(Date().timeIntervalSince1970)"
+                .write(to: url, atomically: true, encoding: .utf8)
+        }
+        post(Config.startedNotification)
     }
 
     override func broadcastPaused() {}
 
     override func broadcastResumed() {}
 
-    override func broadcastFinished() {}
+    override func broadcastFinished() {
+        post(Config.finishedNotification)
+    }
+
+    private func post(_ name: String) {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(name as CFString), nil, nil, true)
+    }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer,
                                       with sampleBufferType: RPSampleBufferType) {
@@ -36,7 +50,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             guard let cg = ciContext.createCGImage(scaled, from: scaled.extent) else { return }
 
-            let url = Config.latestFrameURL
+            guard let url = Config.latestFrameURL else { return }  // App Group 不可用时静默丢帧，不崩
             guard let dest = CGImageDestinationCreateWithURL(
                 url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
             let props: [CFString: Any] = [
