@@ -5,6 +5,7 @@ import UIKit
 struct ContentView: View {
     @StateObject private var state = GameState()
     @StateObject private var receiver: FrameReceiver
+    @StateObject private var broadcastTrigger = BroadcastTrigger()
     @State private var overlay = OverlayPiPController()
     @State private var overlayOn = false
     @State private var showManual = false
@@ -20,18 +21,15 @@ struct ContentView: View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 16) {
-                    // 录屏开关
-                    VStack(spacing: 8) {
-                        BroadcastPicker()
-                            .frame(height: 44)
-                        Text("点上面按钮开始录屏，切到游戏即可自动记牌")
-                            .font(.caption).foregroundColor(.secondary)
-                        Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 首帧手牌 \(receiver.lastHandCount) 张")
-                            .font(.caption2)
-                            .foregroundColor(receiver.framesReceived > 0 ? .green : .orange)
-                    }
-                    .padding()
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
+                    // 录屏控件：隐藏在屏幕外，点「启动」按钮时由代码自动触发
+                    BroadcastPicker(trigger: broadcastTrigger)
+                        .frame(width: 44, height: 44)
+                        .offset(x: -200, y: 0)
+                    Text("点「启动悬浮记牌器」会自动开启录屏；若系统弹出确认框，点「开始广播」即可")
+                        .font(.caption).foregroundColor(.secondary)
+                    Text("录屏诊断：扩展\(receiver.extensionStarted ? "已启动 ✅" : "未启动 ❌") · 已收 \(receiver.framesReceived) 帧 · 首帧手牌 \(receiver.lastHandCount) 张")
+                        .font(.caption2)
+                        .foregroundColor(receiver.framesReceived > 0 ? .green : .orange)
 
                     // 剩余牌
                     VStack(alignment: .leading, spacing: 8) {
@@ -89,7 +87,7 @@ struct ContentView: View {
                     }
 
                     // 悬浮层开关（幂等：重复点击不会重建 PiP 控制器）
-                    Button(overlayOn ? "关闭悬浮记牌器" : "启动悬浮记牌器（画中画）") {
+                    Button(overlayOn ? "关闭悬浮记牌器" : "启动悬浮记牌器 + 录屏") {
                         if overlayOn {
                             overlay.stop()
                             overlay.onStatus = nil
@@ -102,6 +100,8 @@ struct ContentView: View {
                             overlay.start(state: state)
                             overlay.show()
                             overlayOn = true
+                            // 一键拉起系统录屏（代码自动触发隐藏的 BroadcastPicker）
+                            broadcastTrigger.start()
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -141,12 +141,39 @@ struct PiPHost: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
+/// 自动拉起录屏：持有 RPSystemBroadcastPickerView 引用，
+/// 点「启动」时代码触发其内部按钮，无需用户再去控制中心点录屏
+final class BroadcastTrigger: ObservableObject {
+    weak var picker: RPSystemBroadcastPickerView?
+    private var fired = false
+
+    func start() {
+        // 首次点击时控件可能尚未完成布局，稍等一拍再触发
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, let picker = self.picker else { return }
+            Self.fire(picker)
+        }
+    }
+
+    /// 递归找到 picker 内部的 UIControl 并发送 touchUpInside
+    private static func fire(_ view: UIView) {
+        if let ctrl = view as? UIControl {
+            ctrl.sendActions(for: .touchUpInside)
+            return
+        }
+        for sub in view.subviews { fire(sub) }
+    }
+}
+
 /// RPSystemBroadcastPickerView 的 SwiftUI 包装
 struct BroadcastPicker: UIViewRepresentable {
+    @ObservedObject var trigger: BroadcastTrigger
+
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         let v = RPSystemBroadcastPickerView()
-        v.preferredExtension = "com.example.cardcounter.broadcast"  // 改成你的扩展 Bundle ID
+        v.preferredExtension = "com.example.cardcounter.broadcast"
         v.showsMicrophoneButton = false
+        trigger.picker = v
         return v
     }
     func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {}
