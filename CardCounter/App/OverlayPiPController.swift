@@ -40,12 +40,9 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         // 先塞一帧：displayLayer 有内容后 ContentSource 才合法
         render()
 
-        guard let src = AVPictureInPictureController.ContentSource(
-                sampleBufferDisplayLayer: displayLayer,
-                playbackDelegate: self) else {
-            didStart = false
-            return
-        }
+        let src = AVPictureInPictureController.ContentSource(
+            sampleBufferDisplayLayer: displayLayer,
+            playbackDelegate: self)
         source = src
 
         let controller = AVPictureInPictureController(contentSource: src)
