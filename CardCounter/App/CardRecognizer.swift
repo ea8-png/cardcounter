@@ -140,7 +140,11 @@ final class CardRecognizer {
         let ptr = data.assumingMemoryBound(to: UInt8.self)
         var vals = [Float]()
         vals.reserveCapacity(width * height)
-        for i in 0..<(width * height) { vals.append(Float(ptr[i]) / Float(255)) }
+        // CGContext 原点在左下角，模板按图像左上角原点标定：按行上下翻转对齐方向
+        for j in stride(from: height - 1, through: 0, by: -1) {
+            let rowBase = j * width
+            for i in 0..<width { vals.append(Float(ptr[rowBase + i]) / Float(255)) }
+        }
         let mean = vals.reduce(0, +) / Float(vals.count)
         let variance = vals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(vals.count)
         let std = sqrt(variance) + 1e-6
