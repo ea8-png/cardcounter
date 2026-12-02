@@ -18,6 +18,8 @@ final class FrameReceiver: ObservableObject {
     private let recognizer = CardRecognizer()
     private var observerToken: Any?
     private var isFirstFrame = true
+    /// 广播扩展的竖屏 buffer 里横屏内容被旋转 90°：探测出的正确方向（nil = 未定，true = 顺时针转正）
+    private var fixedOrientation: Bool?
     private let queue = DispatchQueue(label: "counter.recognize", qos: .userInitiated)
 
     init(state: GameState) {
@@ -65,11 +67,49 @@ final class FrameReceiver: ObservableObject {
             .deliverImmediately)
     }
 
+    /// 方向自适应：竖帧 = 横屏内容被旋转 90° 装进了竖屏 buffer。
+    /// 顺/逆时针各转一次真像素，各跑一次手牌匹配，分高的方向锁定复用。
+    /// 注意 UIImage 的 orientation 标签不会真正旋转 cgImage，必须真转像素。
+    private func autoOrient(_ image: UIImage) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        if cg.width >= cg.height {
+            fixedOrientation = nil      // 横屏帧，无需处理
+            return image
+        }
+        let cw = rotatedCG(cg, clockwise: true)
+        let ccw = rotatedCG(cg, clockwise: false)
+        if fixedOrientation == nil {
+            _ = recognizer.recognizeHand(in: UIImage(cgImage: cw))
+            let sCW = recognizer.lastBestScore
+            _ = recognizer.recognizeHand(in: UIImage(cgImage: ccw))
+            let sCCW = recognizer.lastBestScore
+            if max(sCW, sCCW) > 0.5 {
+                fixedOrientation = sCW >= sCCW
+            }
+        }
+        return UIImage(cgImage: (fixedOrientation ?? true) ? cw : ccw)
+    }
+
+    /// 真正旋转像素（宽高互换）
+    private func rotatedCG(_ cg: CGImage, clockwise: Bool) -> CGImage {
+        let w = cg.height, h = cg.width
+        guard let ctx = CGContext(data: nil, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return cg }
+        ctx.translateBy(x: CGFloat(w) / 2, y: CGFloat(h) / 2)
+        ctx.rotate(by: clockwise ? -.pi / 2 : .pi / 2)
+        ctx.draw(cg, in: CGRect(x: -CGFloat(cg.width) / 2, y: -CGFloat(cg.height) / 2,
+                                width: CGFloat(cg.width), height: CGFloat(cg.height)))
+        return ctx.makeCGImage() ?? cg
+    }
+
     private func onFrame() {
         queue.async { [weak self] in
             guard let self = self,
                   let path = Config.latestFrameURL?.path,
-                  let image = UIImage(contentsOfFile: path) else { return }
+                  let raw = UIImage(contentsOfFile: path) else { return }
+            let image = self.autoOrient(raw)
             let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
             DispatchQueue.main.async {
                 self.framesReceived += 1
