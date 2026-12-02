@@ -9,6 +9,8 @@ final class FrameReceiver: ObservableObject {
     @Published var framesReceived = 0
     /// 诊断：最近一帧识别到的手牌张数（0 且帧数在涨 = 模板与游戏不匹配）
     @Published var lastHandCount = 0
+    /// 诊断：录屏扩展是否启动过（false = 没用扩展录 / 扩展没被选中）
+    @Published var extensionStarted = false
     private let recognizer = CardRecognizer()
     private var observerToken: Any?
     private var isFirstFrame = true
@@ -28,8 +30,9 @@ final class FrameReceiver: ObservableObject {
     private func setupObserver() {
         // C 回调不能捕获 self，用 opaque 指针传 self
         let ctx = Unmanaged.passUnretained(self).toOpaque()
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
         observerToken = CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(), ctx,
+            center, ctx,
             { _, observer, _, _, _ in
                 guard let observer = observer else { return }
                 let receiver = Unmanaged<FrameReceiver>.fromOpaque(observer).takeUnretainedValue()
@@ -37,12 +40,32 @@ final class FrameReceiver: ObservableObject {
             },
             Config.frameNotification as CFString, ctx,
             .deliverImmediately)
+        // 扩展启动/结束心跳
+        CFNotificationCenterAddObserver(
+            center, ctx,
+            { _, observer, _, _, _ in
+                guard let observer = observer else { return }
+                let receiver = Unmanaged<FrameReceiver>.fromOpaque(observer).takeUnretainedValue()
+                DispatchQueue.main.async { receiver.extensionStarted = true }
+            },
+            Config.startedNotification as CFString, ctx,
+            .deliverImmediately)
+        CFNotificationCenterAddObserver(
+            center, ctx,
+            { _, observer, _, _, _ in
+                guard let observer = observer else { return }
+                let receiver = Unmanaged<FrameReceiver>.fromOpaque(observer).takeUnretainedValue()
+                DispatchQueue.main.async { receiver.extensionStarted = false }
+            },
+            Config.finishedNotification as CFString, ctx,
+            .deliverImmediately)
     }
 
     private func onFrame() {
         queue.async { [weak self] in
             guard let self = self,
-                  let image = UIImage(contentsOfFile: Config.latestFrameURL.path) else { return }
+                  let path = Config.latestFrameURL?.path,
+                  let image = UIImage(contentsOfFile: path) else { return }
             DispatchQueue.main.async { self.framesReceived += 1 }
 
             if self.isFirstFrame {
