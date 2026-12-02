@@ -7,9 +7,11 @@ import UIKit
 ///  - hand_templates.json : 底部手牌角标（32x36）
 ///  - played_templates.json: 出牌区角标（约 48x56，字号更大）
 /// 算法与 PC 原型一致：灰度归一化 -> 缩放到 24x24 -> 零均值单位方差 -> 相关匹配。
-struct CardRecognizer {
+final class CardRecognizer {
     private let handTemplates: [String: [Float]]
     private let playedTemplates: [String: [Float]]
+    /// 诊断：最近一次 match() 扫到的全局最高分（无论是否过阈值）
+    private(set) var lastBestScore: Float = 0
 
     init() {
         handTemplates = Self.load("hand_templates")
@@ -80,7 +82,11 @@ struct CardRecognizer {
         let gw = Int(CGFloat(24) * px.width / (size.width * s))
         let gh = Int(CGFloat(24) * px.height / (size.height * s))
         guard gw > 24, gh > 24,
-              let buf = grayBuffer(crop, width: gw, height: gh) else { return [] }
+              let buf = grayBuffer(crop, width: gw, height: gh) else {
+            lastBestScore = 0
+            return []
+        }
+        lastBestScore = 0
 
         var raw: [Hit] = []
         for (rank, tpl) in templates {
@@ -97,6 +103,7 @@ struct CardRecognizer {
                         }
                     }
                     let score = sum / 576
+                    if score > lastBestScore { lastBestScore = score }
                     if score >= threshold {
                         raw.append(Hit(rank: rank, score: score,
                                        centerX: (CGFloat(x) + 12) / CGFloat(gw),
