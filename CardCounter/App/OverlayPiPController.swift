@@ -266,7 +266,16 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             sampleTimingEntryCount: 1, sampleTimingArray: &timing,
             sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
             sampleBufferOut: &sample)
-        guard ss == noErr else { return nil }
+        guard ss == noErr, let sample = sample else { return nil }
+
+        // 关键：附加 DisplayImmediately 标记，收到即渲染。
+        // 缺少它时 PiP 窗口只显示转圈（画面等待时间戳调度，而 invalid PTS 永远等不到）
+        if let arr = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
+            let nsArr = arr as NSArray
+            if let dict = nsArr.firstObject as? NSMutableDictionary {
+                dict.setValue(kCFBooleanTrue, forKey: kCMSampleAttachmentKey_DisplayImmediately as String)
+            }
+        }
         return sample
     }
 }
@@ -289,8 +298,15 @@ extension OverlayPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
                                     setPlaying playing: Bool) {}
     func pictureInPictureControllerTimeRangeForPlayback(
         _ controller: AVPictureInPictureController) -> CMTimeRange {
-        // 直播模式：返回 invalid 时间范围（无进度条概念，系统按持续直播处理）
-        return CMTimeRange(start: .invalid, duration: .invalid)
+        // 直播标准做法：0 到正无穷。
+        // 返回 invalid 时间范围会让 PiP 认为"无内容可播放"，窗口只显示转圈。
+        // 注意：部分 iOS 16 版本对 kCMTimePositiveInfinity 有 AVTimer 死循环 bug（异常发热），
+        // iOS 17+ 才恢复用正无穷，16.x 用 24 小时时长替代。
+        if #available(iOS 17.0, *) {
+            return CMTimeRange(start: .zero, duration: .positiveInfinity)
+        } else {
+            return CMTimeRange(start: .zero, duration: CMTime(value: 3600 * 24, timescale: 1))
+        }
     }
     func pictureInPictureControllerIsPlaybackPaused(
         _ controller: AVPictureInPictureController) -> Bool { false }
