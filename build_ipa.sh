@@ -15,7 +15,11 @@ if ! command -v ldid >/dev/null 2>&1; then
   brew install ldid
 fi
 
-xcodegen generate
+if ! xcodegen generate 2>&1 | tee "$OUT/xcodegen.log"; then
+  mkdir -p "$OUT/ios/ipa"
+  tail -n 60 "$OUT/xcodegen.log" > "$OUT/ios/ipa/build_error.txt"
+  exit 1
+fi
 
 OUT="build"
 DERIVED="$OUT/derived"
@@ -26,7 +30,7 @@ mkdir -p "$OUT"
 # 否则是模拟器架构，巨魔装真机会失败/闪退。
 # 关键 2：用 build 而非 archive，绕开 archive 对 app extension 的签名前置检查。
 echo "编译真机 arm64 版本（不签名）..."
-xcodebuild -project CardCounter.xcodeproj \
+if ! xcodebuild -project CardCounter.xcodeproj \
   -scheme CardCounter \
   -configuration Release \
   -sdk iphoneos \
@@ -34,7 +38,15 @@ xcodebuild -project CardCounter.xcodeproj \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
-  build
+  build 2>&1 | tee "$OUT/xcodebuild.log"; then
+  # 失败时把错误日志存进 artifacts 目录（Codemagic 失败也发布 artifacts，便于远程排错）
+  mkdir -p "$OUT/ios/ipa"
+  grep -E "error:" "$OUT/xcodebuild.log" | head -30 > "$OUT/ios/ipa/build_error.txt"
+  if [ ! -s "$OUT/ios/ipa/build_error.txt" ]; then
+    tail -n 120 "$OUT/xcodebuild.log" > "$OUT/ios/ipa/build_error.txt"
+  fi
+  exit 1
+fi
 
 APP="$DERIVED/Build/Products/Release-iphoneos/CardCounter.app"
 if [ ! -d "$APP" ]; then
