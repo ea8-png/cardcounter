@@ -1,0 +1,46 @@
+# Codemagic 构建配置：巨魔(TrollStore)可安装的 IPA
+# 放在仓库根目录。在 Codemagic 网页添加此仓库后会扫描到它。
+workflows:
+  trollstore-ipa:
+    name: CardCounter IPA (TrollStore)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+        - tag
+      branch_patterns:
+        - pattern: '*'
+          include: true
+          source: true
+    scripts:
+      - name: 安装构建工具 (XcodeGen + ldid)
+        script: |
+          brew install xcodegen ldid 2>/dev/null || true
+          command -v xcodegen
+          command -v ldid
+
+      - name: 生成工程 + 编译真机 arm64 + ldid 伪签 + 打包 IPA
+        # 注意：Codemagic 每个 script 是独立 shell，cd 不跨脚本生效，
+        # 所以把整个流程放在一个脚本里，直接调用仓库自带的 build_ipa.sh
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          chmod +x ./build_ipa.sh
+          ./build_ipa.sh
+          echo "=== 产物 ==="
+          ls -lh build/CardCounter.ipa
+          lipo -info build/derived/Build/Products/Release-iphoneos/CardCounter.app/CardCounter
+
+      - name: 复制到 artifacts 收集目录
+        script: |
+          set -e
+          mkdir -p "$CM_BUILD_DIR/build/ios/ipa"
+          cp "$CM_BUILD_DIR/build/CardCounter.ipa" "$CM_BUILD_DIR/build/ios/ipa/CardCounter.ipa"
+          ls -lh "$CM_BUILD_DIR/build/ios/ipa/"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/derived/Build/Products/Release-iphoneos/CardCounter.app/CardCounter
