@@ -114,6 +114,10 @@ struct ContentView: View {
                         }
                     }
                     .buttonStyle(.bordered)
+
+                    // PiP 显示层的宿主视图：displayLayer 必须在视图层级中才会渲染
+                    PiPHost(host: overlay.hostView)
+                        .frame(width: 2, height: 2)
                 }
                 .padding()
             }
@@ -125,6 +129,13 @@ struct ContentView: View {
     private func label(_ r: String) -> String {
         r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
     }
+}
+
+/// 把 OverlayPiPController 的宿主视图挂进 SwiftUI 层级
+struct PiPHost: UIViewRepresentable {
+    let host: UIView
+    func makeUIView(context: Context) -> UIView { host }
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 /// RPSystemBroadcastPickerView 的 SwiftUI 包装

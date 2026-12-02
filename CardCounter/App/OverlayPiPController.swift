@@ -26,6 +26,10 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     /// 静音音频保活：没有真实音频在播时，切后台几秒内系统会中断音频会话，
     /// 并连带打断视频解码会话（-11847）。无限循环静音可保会话存活。
     private let silence = SilencePlayer()
+    /// 关键：displayLayer 必须挂在视图层级中，系统才认为"正在播放"。
+    /// 孤立的 layer 不会被 Core Animation 渲染，isPictureInPicturePossible 永远 false。
+    /// （所有生产实现均把 layer 设为某个 UIView 的图层/子图层）
+    let hostView = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
 
     deinit {
         stop()
@@ -56,6 +60,12 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         try? session?.setActive(true)
         // 关键：无限循环静音音频，让系统认为会话真的在用，切后台才不会被中断
         silence.start()
+
+        // 把 displayLayer 挂进视图层级（幂等）：孤立 layer 不渲染，possible 永 false
+        if displayLayer.superlayer == nil {
+            displayLayer.frame = hostView.bounds
+            hostView.layer.addSublayer(displayLayer)
+        }
 
         // 先塞一帧：displayLayer 有内容后 ContentSource 才合法
         render()
@@ -91,6 +101,12 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             self?.render()
         }
         RunLoop.main.add(timer!, forMode: .common)
+
+        // 记录是否切过后台（诊断用）
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                               object: nil, queue: .main) { _ in
+            Self.wentBackground = true
+        }
     }
 
     func stop() {
@@ -178,6 +194,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         guard displayLayer.isReadyForMoreMediaData else { return }
         displayLayer.enqueue(sample)
         enqueuedFrames += 1
+        // 每 4 秒刷新一次诊断信息（PiP 已悬浮后不再刷，避免覆盖"悬浮中 ✅"）
+        if pip?.isPictureInPictureActive == true { return }
         if failedCount > 0 {
             if !didReportRecovery {
                 didReportRecovery = true
@@ -186,7 +204,21 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         } else if enqueuedFrames == 1 {
             onStatus?("首帧已渲染，等待系统允许…")
         }
+        if enqueuedFrames % 8 == 0 {
+            let sn: String
+            switch displayLayer.status {
+            case .unknown: sn = "未渲染"
+            case .rendering: sn = "渲染中"
+            case .failed: sn = "失败"
+            @unknown default: sn = "未知"
+            }
+            let can = pip?.isPictureInPicturePossible == true ? "是" : "否"
+            onStatus?("诊断：\(sn) · 帧数\(enqueuedFrames) · 允许\(can) · 已切后台\(Self.wentBackground ? "是" : "否")")
+        }
     }
+
+    /// 是否发生过切后台（配合通知观察，诊断用）
+    static var wentBackground = false
 
     /// 把 UIImage 编码成 JPEG 压缩帧，用 CMSampleBufferCreateReady 包装（参考官方 PiP 实现）
     private func sampleBufferFromJPEG(_ jpegData: Data, size: CGSize) -> CMSampleBuffer? {
