@@ -23,6 +23,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     /// 显示层被系统中断的次数（-11847 Operation Interrupted）
     private var failedCount = 0
     private var didReportRecovery = false
+    /// 媒体时间轴起点：帧 PTS 用相对时间（elapsed），落在 timeRange 0~正无穷内
+    private var mediaClockStart = CACurrentMediaTime()
     /// 静音音频保活：没有真实音频在播时，切后台几秒内系统会中断音频会话，
     /// 并连带打断视频解码会话（-11847）。无限循环静音可保会话存活。
     private let silence = SilencePlayer()
@@ -52,6 +54,7 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         failedCount = 0
         didReportRecovery = false
         enqueuedFrames = 0
+        mediaClockStart = CACurrentMediaTime()
         onStatus?("初始化音频会话…")
 
         // PiP 需要在后台继续渲染，用 playback 类别保活
@@ -145,7 +148,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         guard let state = state else { return }
         let size = CGSize(width: 600, height: 160)
         let image = UIGraphicsImageRenderer(size: size).image { ctx in
-            UIColor.black.withAlphaComponent(0.72).setFill()
+            // 必须完全不透明：JPEG 无 alpha 通道，半透明底色合成后可能输出纯黑帧
+            UIColor(red: 0.04, green: 0.09, blue: 0.18, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
             let title = "记牌器  ·  已见 \(state.seenCount)/54"
             (title as NSString).draw(at: CGPoint(x: 12, y: 8),
@@ -250,11 +254,13 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         }
         guard bs == kCMBlockBufferNoErr, let bb = block else { return nil }
 
-        // 实时帧（直播）模式：时间戳全用 invalid，layer 收到即显示、保持最后一帧。
-        // 自管 PTS 时间轴一旦有间隙/重叠，解码会话就会被系统打断（-11847）。
+        // 直播模式（生产标准）：单调递增的相对 PTS + DisplayImmediately。
+        // 纯 invalid PTS 在部分系统上 PiP 解码后输出黑屏；
+        // PTS 必须落在 timeRangeForPlayback 报告的 0~正无穷 范围内。
+        let elapsed = CACurrentMediaTime() - mediaClockStart
         var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: .invalid,
+            duration: CMTime(value: 1, timescale: 2),
+            presentationTimeStamp: CMTime(seconds: elapsed, preferredTimescale: 600),
             decodeTimeStamp: .invalid)
         var sampleSize = jpegData.count
         var sample: CMSampleBuffer?
@@ -269,13 +275,13 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         guard ss == noErr, let sample = sample else { return nil }
 
         // 关键：附加 DisplayImmediately 标记，收到即渲染。
-        // 缺少它时 PiP 窗口只显示转圈（画面等待时间戳调度，而 invalid PTS 永远等不到）
-        if let arr = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
-            let nsArr = arr as NSArray
-            if let dict = nsArr.firstObject as? NSMutableDictionary {
-                dict.setValue(kCFBooleanTrue, forKey: kCMSampleAttachmentKey_DisplayImmediately as String)
-            }
-        }
+        // 用 Core Foundation 原生 API 改字典——Swift 桥接转换 (as? NSMutableDictionary)
+        // 在真机上可能静默失败导致标记丢失、PiP 黑屏
+        let arr = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true)!
+        let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFMutableDictionary.self)
+        CFDictionarySetValue(dict,
+            Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+            Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         return sample
     }
 }
