@@ -122,6 +122,13 @@ final class GameState: ObservableObject {
         remaining = seen
     }
 
+    /// 某座位每个点数已经出了几张（悬浮窗按点数横排显示用）
+    func playedCounts(seat: Seat) -> [String: Int] {
+        var m: [String: Int] = [:]
+        for e in plays[seat] ?? [] { m[e.rank, default: 0] += 1 }
+        return m
+    }
+
     var seenCount: Int {
         let all = plays.values.reduce(0) { $0 + $1.count }
         return initialHand.count + all
