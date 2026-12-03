@@ -22,6 +22,10 @@ final class FrameReceiver: ObservableObject {
     /// 诊断：历史最高分那一帧的画面快照（App 页面里直接显示，可截图给开发者分析）
     @Published var previewImage: UIImage?
     @Published var bestFrameDims = ""
+    /// v28 诊断：当前是否处于对局中（识别到手牌）。false 时不会记任何出牌
+    @Published var inRound = false
+    /// v28 诊断：最近一帧识别到的手牌张数
+    @Published var handCountNow = 0
     private let recognizer = CardRecognizer()
     private var observerToken: Any?
     private var isFirstFrame = true
@@ -124,31 +128,34 @@ final class FrameReceiver: ObservableObject {
                 if self.framesReceived == 1 { self.tplCount = self.recognizer.templateCount }
             }
 
-            if self.isFirstFrame {
-                // 开局：识别自己的手牌
-                let hand = self.recognizer.recognizeHand(in: image)
-                let best = self.recognizer.lastBestScore
-                // 记录历史最高分那一帧的画面：切回 App 后诊断行不会被 App 界面帧覆盖
-                if best > self.bestScoreEver {
-                    self.bestScoreEver = best
-                    let bestDims = dims
-                    let bestImg = image
-                    DispatchQueue.main.async {
-                        self.bestFrameDims = bestDims
-                        self.previewImage = bestImg
-                    }
-                }
+            // v28：每帧都识别手牌（不只首帧）。手牌消失 = 自己出牌，
+            // 由 GameState.updateCurrentHand 用当前手牌重新算剩余，比识别"我方出牌区"可靠得多。
+            let hand = self.recognizer.recognizeHand(in: image)
+            let best = self.recognizer.lastBestScore
+
+            // 诊断：历史最高分那一帧的画面（切回 App 后不会被 App 界面帧覆盖）
+            if best > self.bestScoreEver {
+                self.bestScoreEver = best
+                let bestDims = dims
+                let bestImg = image
                 DispatchQueue.main.async {
-                    self.lastHandCount = hand.count
-                    self.handBestScore = best
-                }
-                if !hand.isEmpty {
-                    DispatchQueue.main.async {
-                        self.state.setInitialHand(hand)
-                    }
-                    self.isFirstFrame = false
+                    self.bestFrameDims = bestDims
+                    self.previewImage = bestImg
                 }
             }
+
+            let handCount = hand.count
+            DispatchQueue.main.async {
+                self.lastHandCount = handCount
+                self.handCountNow = handCount
+                self.handBestScore = best
+                self.state.updateCurrentHand(hand)
+                self.inRound = self.state.isInRound
+            }
+
+            // v28 对局门控：没识别到手牌（准备界面/结算界面/非游戏画面）时
+            // 直接跳过出牌识别——这是"没出牌就跳数字"的根治手段。
+            guard handCount >= 6 else { return }
 
             let plays = self.recognizer.recognizePlays(in: image)
             let t = Date().timeIntervalSince1970
@@ -163,5 +170,7 @@ final class FrameReceiver: ObservableObject {
         bestScoreEver = 0
         previewImage = nil
         bestFrameDims = ""
+        inRound = false
+        handCountNow = 0
     }
 }
