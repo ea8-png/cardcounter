@@ -44,7 +44,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
         if let stopURL = Config.stopRequestURL,
            FileManager.default.fileExists(atPath: stopURL.path) {
             try? FileManager.default.removeItem(at: stopURL)
-            finishBroadcast()
+            // RPBroadcastSampleHandler 没有公开的 finishBroadcast()，
+            // 扩展内主动结束广播只能用 finishBroadcastWithError
+            finishBroadcastWithError(NSError(
+                domain: "CardCounter", code: 0,
+                userInfo: [NSLocalizedFailureReasonErrorKey: "录屏已停止"]))
             return
         }
 
