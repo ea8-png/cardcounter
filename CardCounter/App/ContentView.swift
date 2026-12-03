@@ -127,6 +127,11 @@ struct ContentView: View {
                                 try? "stop".write(to: url, atomically: true, encoding: .utf8)
                             }
                         } else {
+                            // 关键：启动前清掉上次关闭时残留的停止标记，
+                            // 否则新一次广播一启动就读到它、立刻自己停掉（弹"直播已停止"）
+                            if let url = Config.stopRequestURL {
+                                try? FileManager.default.removeItem(at: url)
+                            }
                             overlay.onStatus = { s in
                                 DispatchQueue.main.async { overlayStatus = s }
                             }
