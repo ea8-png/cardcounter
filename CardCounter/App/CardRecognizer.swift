@@ -53,8 +53,10 @@ final class CardRecognizer {
     /// 识别三个出牌位，按座位分组
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         let roi = CGRect(x: 0.15, y: 0.30, width: 0.71, height: 0.287)
+        // 阈值 0.55 会把牌背纹理误匹配成 7/6（离线验证单帧能扫出 80+ 个假命中，
+        // 导致"已见"数字爆炸）。提到 0.86 只保留真正清晰的牌面角标。
         let hits = match(image: image, roi: roi, templates: playedTemplates,
-                         size: CGSize(width: 48, height: 56), threshold: 0.55,
+                         size: CGSize(width: 48, height: 56), threshold: 0.86,
                          minDX: 35, minDY: 50)
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
         for h in hits {

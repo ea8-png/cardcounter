@@ -11,7 +11,8 @@ final class GameState: ObservableObject {
     @Published var isRecording = false
     @Published var lastUpdate: Date?
     /// 牌副数：1 = 54 张（单副），2 = 108 张（两副牌玩法，每点数 8 张、双王各 2 张）
-    @Published var deckCount = 1 {
+    // 固定 2 副牌（108 张）
+    @Published var deckCount = 2 {
         didSet { if deckCount != oldValue { newGame() } }
     }
     var totalCards: Int { 54 * deckCount }
@@ -27,12 +28,22 @@ final class GameState: ObservableObject {
 
     /// 每个座位当前画面上的牌（签名），用于避免同一手牌停留时重复计数
     private var currentSignature: [Seat: [String]] = [:]
+    /// 新签名必须连续稳定 N 帧才认定为真实出牌（识别抖动时签名每帧都变，避免误记）
+    private var pendingSignature: [Seat: [String]] = [:]
+    private var pendingFrames: [Seat: Int] = [:]
+    /// 出牌记录后的冷却时间：出牌画面会停留多帧，冷却期内不再重复计入
+    private var cooldownUntil: [Seat: TimeInterval] = [:]
+    private let confirmFrames = 3
+    private let cooldown: TimeInterval = 2.5
 
     func newGame() {
         initialHand = []
         plays = [.left: [], .selfPlayer: [], .right: []]
         remaining = fullDeck()
         currentSignature = [:]
+        pendingSignature = [:]
+        pendingFrames = [:]
+        cooldownUntil = [:]
         lastUpdate = nil
     }
 
@@ -58,21 +69,40 @@ final class GameState: ObservableObject {
         recalculate()
     }
 
-    /// 输入一帧里各座位打出的牌；只有当签名变化时才记为新的一手
+    /// 输入一帧里各座位打出的牌。
+    /// 抗抖动：新签名要连续 confirmFrames 帧稳定、且不在冷却期内，才记为新的一手。
     func ingest(framePlays: [Seat: [String]], confidence: [Seat: Float] = [:], time: TimeInterval) {
         for seat in Seat.allCases {
             let ranks = framePlays[seat] ?? []
             let sig = ranks.sorted()
-            guard !sig.isEmpty, sig != currentSignature[seat] else {
-                currentSignature[seat] = sig
+
+            if sig.isEmpty {
+                pendingSignature[seat] = nil
+                pendingFrames[seat] = 0
                 continue
             }
-            currentSignature[seat] = sig
-            for r in ranks {
-                plays[seat, default: []].append(
-                    PlayEvent(time: time, rank: r,
-                              confidence: confidence[seat] ?? 0, seat: seat)
-                )
+            // 冷却期内：只跟踪签名，不记牌（出牌画面会停留多帧）
+            guard time >= (cooldownUntil[seat] ?? 0) else { continue }
+            // 已是当前记录过的签名：不再记
+            guard sig != currentSignature[seat] else { continue }
+
+            if sig == pendingSignature[seat] {
+                pendingFrames[seat, default: 0] += 1
+                if pendingFrames[seat]! >= confirmFrames {
+                    for r in ranks {
+                        plays[seat, default: []].append(
+                            PlayEvent(time: time, rank: r,
+                                      confidence: confidence[seat] ?? 0, seat: seat)
+                        )
+                    }
+                    currentSignature[seat] = sig
+                    pendingSignature[seat] = nil
+                    pendingFrames[seat] = 0
+                    cooldownUntil[seat] = time + cooldown
+                }
+            } else {
+                pendingSignature[seat] = sig
+                pendingFrames[seat] = 1
             }
         }
         lastUpdate = Date()

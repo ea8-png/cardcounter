@@ -58,12 +58,7 @@ struct ContentView: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
                     }
 
-                    // 牌副数
-                    Picker("牌副数", selection: $state.deckCount) {
-                        Text("1副牌(54张)").tag(1)
-                        Text("2副牌(108张)").tag(2)
-                    }
-                    .pickerStyle(.segmented)
+                    // 固定 2 副牌（108 张），不再提供 1 副牌选项
 
                     // 剩余牌
                     VStack(alignment: .leading, spacing: 8) {
