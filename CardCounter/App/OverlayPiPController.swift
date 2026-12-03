@@ -157,7 +157,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         let x0: CGFloat = 27
         let labelY: CGFloat = 16
         let rowY: [CGFloat] = [28, 43, 58, 73]
-        let rowNames = ["全", "上", "左", "右"]
+        // 只有三家要单字标签「上/左/右」；全局行（第一行）不写标签，用颜色区分
+        let rowNames = ["", "上", "左", "右"]
         let rowSeats: [Seat?] = [nil, .selfPlayer, .left, .right]
         let center = NSMutableParagraphStyle()
         center.alignment = .center
@@ -181,12 +182,14 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                     withAttributes: [.font: UIFont.systemFont(ofSize: 8.5),
                                      .foregroundColor: UIColor.lightGray, .paragraphStyle: center])
             }
-            // 四行：「全」=全局剩余，「上/左/右」=各座位出了几张（只记张数，不列牌）
+            // 第一行=全局剩余（黄色数字，无标签）；后三行=上/左/右各点数出了几张（单字标签，只记张数）
             for (row, name) in rowNames.enumerated() {
                 let y = rowY[row]
-                (name as NSString).draw(in: CGRect(x: 2, y: y + 1, width: 23, height: 12),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .bold),
-                                     .foregroundColor: row == 0 ? UIColor.systemYellow : UIColor.white])
+                if !name.isEmpty {
+                    (name as NSString).draw(in: CGRect(x: 2, y: y + 1, width: 23, height: 12),
+                        withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .bold),
+                                         .foregroundColor: UIColor.white])
+                }
                 let counts = rowSeats[row].map { state.playedCounts(seat: $0) } ?? [:]
                 for (i, r) in displayRanks.enumerated() {
                     let n: Int
@@ -196,7 +199,12 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                         n = counts[r] ?? 0
                     }
                     let text = n == 0 ? "·" : "\(n)"
-                    let color: UIColor = (row == 0 && n == 0) ? .systemRed : .white
+                    let color: UIColor
+                    if row == 0 {
+                        color = n == 0 ? .systemRed : .systemYellow   // 全局剩余：黄字，归零红色
+                    } else {
+                        color = .white
+                    }
                     (text as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: y, width: cellW, height: 13),
                         withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
                                          .foregroundColor: color, .paragraphStyle: center])
