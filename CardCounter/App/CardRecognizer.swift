@@ -27,11 +27,17 @@ final class CardRecognizer {
         // 必须两种都兼容——此前只支持扁平格式，嵌套格式 cast 失败静默返回空模板 → 永远 0 命中
         var out: [String: [Float]] = [:]
         for (key, value) in obj {
+            var arr: [Float]?
             if let flat = value as? [Double] {
-                out[key] = flat.map(Float.init)
+                arr = flat.map(Float.init)
             } else if let rows = value as? [[Double]] {
-                out[key] = rows.flatMap { $0.map(Float.init) }
+                arr = rows.flatMap { $0.map(Float.init) }
             }
+            guard let a = arr, a.count == 24 * 24 else { continue }
+            // 模板预先零均值单位方差：逐窗 NCC 要求两边都归一化
+            let mean = a.reduce(0, +) / Float(a.count)
+            let std = sqrt(a.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(a.count)) + 1e-6
+            out[key] = a.map { ($0 - mean) / std }
         }
         return out
     }
@@ -53,10 +59,11 @@ final class CardRecognizer {
     /// 识别三个出牌位，按座位分组
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         let roi = CGRect(x: 0.15, y: 0.30, width: 0.71, height: 0.287)
-        // 阈值 0.55 会把牌背纹理误匹配成 7/6（离线验证单帧能扫出 80+ 个假命中，
-        // 导致"已见"数字爆炸）。提到 0.86 只保留真正清晰的牌面角标。
+        // 出牌识别天生不可靠：played 模板库只有 6 个点数（3/6/7/8/9/10），
+        // 且牌背纹理的 NCC 分数(0.5~0.7)与真牌(0.62~0.89)重叠。
+        // 阈值设 0.90：宁可漏记也不记错，错牌会污染整局统计且无法回滚。
         let hits = match(image: image, roi: roi, templates: playedTemplates,
-                         size: CGSize(width: 48, height: 56), threshold: 0.86,
+                         size: CGSize(width: 48, height: 56), threshold: 0.90,
                          minDX: 35, minDY: 50)
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
         for h in hits {
@@ -105,24 +112,37 @@ final class CardRecognizer {
 
         var raw: [Hit] = []
         for (rank, tpl) in templates {
-            // 在 buf 上滑窗，窗口 24x24
+            // 逐窗归一化互相关（等价于 OpenCV TM_CCOEFF_NORMED，分数 ∈ [-1,1]）。
+            // 之前用「全局归一化图 × 零均值模板」的点乘，分数能虚高到 1.05，
+            // 牌背纹理也能刷到 0.6+，阈值形同虚设 → 满屏误记牌。
             var y = 0
             while y + 24 <= gh {
                 var x = 0
                 while x + 24 <= gw {
                     var sum: Float = 0
+                    var sumSq: Float = 0
+                    var cross: Float = 0
                     for j in 0..<24 {
                         let row = (y + j) * gw + x
                         for i in 0..<24 {
-                            sum += buf[row + i] * tpl[j * 24 + i]
+                            let v = buf[row + i]
+                            sum += v
+                            sumSq += v * v
+                            cross += v * tpl[j * 24 + i]
                         }
                     }
-                    let score = sum / 576
-                    if score > lastBestScore { lastBestScore = score }
-                    if score >= threshold {
-                        raw.append(Hit(rank: rank, score: score,
-                                       centerX: (CGFloat(x) + 12) / CGFloat(gw),
-                                       centerY: (CGFloat(y) + 12) / CGFloat(gh)))
+                    let n = Float(576)
+                    let mean = sum / n
+                    let variance = sumSq / n - mean * mean
+                    // 方差过小的纯色窗口（牌背/桌面）直接跳过，避免除零放大噪声
+                    if variance > 1e-6 {
+                        let score = cross / n / sqrt(variance)
+                        if score > lastBestScore { lastBestScore = score }
+                        if score >= threshold {
+                            raw.append(Hit(rank: rank, score: score,
+                                           centerX: (CGFloat(x) + 12) / CGFloat(gw),
+                                           centerY: (CGFloat(y) + 12) / CGFloat(gh)))
+                        }
                     }
                     x += 2
                 }
