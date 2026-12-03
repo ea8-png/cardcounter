@@ -174,8 +174,11 @@ final class CardRecognizer {
         let ptr = data.assumingMemoryBound(to: UInt8.self)
         var vals = [Float]()
         vals.reserveCapacity(width * height)
-        // CGContext 原点在左下角，模板按图像左上角原点标定：按行上下翻转对齐方向
-        for j in stride(from: height - 1, through: 0, by: -1) {
+        // CGContext 创建的 bitmap data 内存布局与图像一致（第 0 行 = 图像顶部），
+        // 与 OpenCV/模板的左上原点约定相同，绝不能翻转！
+        // v15 曾误加上下翻转，导致模板匹配的是倒置图像：严格 NCC 下分数从 0.99 掉到 0.84（擦边），
+        // 手牌从 25 张掉到 2 张。这里按正序读取。
+        for j in 0..<height {
             let rowBase = j * width
             for i in 0..<width { vals.append(Float(ptr[rowBase + i]) / Float(255)) }
         }
