@@ -153,10 +153,9 @@ final class FrameReceiver: ObservableObject {
                 self.inRound = self.state.isInRound
             }
 
-            // v28 对局门控：没识别到手牌（准备界面/结算界面/非游戏画面）时
-            // 直接跳过出牌识别——这是"没出牌就跳数字"的根治手段。
-            guard handCount >= 6 else { return }
-
+            // v28 对局门控在 GameState.ingest 内部（isInRound，带连续帧确认）。
+            // 这里始终识别出牌并送进去：门控会丢弃准备/结算画面的误报；
+            // 若在这里按单帧手牌数提前 return，反而会打断"连续帧确认"的计数。
             let plays = self.recognizer.recognizePlays(in: image)
             let t = Date().timeIntervalSince1970
             DispatchQueue.main.async {
