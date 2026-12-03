@@ -157,7 +157,7 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             // 必须完全不透明：JPEG 无 alpha 通道，半透明底色合成后可能输出纯黑帧
             UIColor(red: 0.04, green: 0.09, blue: 0.18, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            let title = "记牌器  ·  已见 \(state.seenCount)/54"
+            let title = "记牌器  ·  已见 \(state.seenCount)/\(state.totalCards)"
             (title as NSString).draw(at: CGPoint(x: 10, y: 4),
                 withAttributes: [.font: UIFont.systemFont(ofSize: 13, weight: .semibold),
                                  .foregroundColor: UIColor.white])
