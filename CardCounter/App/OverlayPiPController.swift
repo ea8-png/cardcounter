@@ -149,14 +149,14 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     /// 把当前记牌状态画成一张紧凑的记牌器图（点数横排 + 每格张数，与游戏顶部记牌器同款），推给 PiP 显示层
     private func render() {
         guard let state = state else { return }
-        // 悬浮窗缩小：600x120 -> 440x92
-        let size = CGSize(width: 440, height: 92)
+        // 悬浮窗再缩小：440x92 -> 380x76（去掉标题行，只留牌面表格）
+        let size = CGSize(width: 380, height: 76)
         // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3，最后大小王
         let displayRanks = ["2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "BJ", "SJ"]
-        let cellW: CGFloat = 27
-        let x0: CGFloat = 27
-        let labelY: CGFloat = 16
-        let rowY: [CGFloat] = [28, 43, 58, 73]
+        let cellW: CGFloat = 23
+        let x0: CGFloat = 23
+        let labelY: CGFloat = 3
+        let rowY: [CGFloat] = [15, 30, 45, 60]
         // 只有三家要单字标签「上/左/右」；全局行（第一行）不写标签，用颜色区分
         let rowNames = ["", "上", "左", "右"]
         let rowSeats: [Seat?] = [nil, .selfPlayer, .left, .right]
@@ -171,10 +171,7 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             // 必须完全不透明：JPEG 无 alpha 通道，半透明底色合成后可能输出纯黑帧
             UIColor(red: 0.04, green: 0.09, blue: 0.18, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            let title = "记牌 \(state.seenCount)/\(state.totalCards)  ⟳快进=新局"
-            (title as NSString).draw(at: CGPoint(x: 5, y: 1),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
-                                 .foregroundColor: UIColor.white])
+            // 标题行已去掉（用户要求），只留牌面表格
             // 点数表头（横排对齐）
             for (i, r) in displayRanks.enumerated() {
                 let label = r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
