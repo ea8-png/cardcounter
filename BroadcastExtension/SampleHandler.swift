@@ -14,6 +14,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     override func broadcastStarted(withSetupInfo setupInfo: [String : NSObject]?) {
         lastSent = 0
+        // 双保险：广播启动时清掉上一次关闭时残留的停止标记，
+        // 避免新广播刚启动就读到旧标记、立刻自己停掉（弹"直播已停止"）
+        if let stopURL = Config.stopRequestURL {
+            try? FileManager.default.removeItem(at: stopURL)
+        }
         // 心跳：通知主 App "扩展已启动"，用于诊断"已收 0 帧"是没用扩展还是扩展崩了
         if let url = Config.container?.appendingPathComponent("broadcast_started.txt") {
             try? "started \(Date().timeIntervalSince1970)"
