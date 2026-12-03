@@ -135,6 +135,11 @@ struct ContentView: View {
                             overlay.onStatus = { s in
                                 DispatchQueue.main.async { overlayStatus = s }
                             }
+                            // 悬浮窗里点快进 = 新开一局（清空错牌重来）
+                            overlay.onNewRound = {
+                                state.newGame()
+                                receiver.reset()
+                            }
                             overlay.start(state: state)
                             overlay.show()
                             overlayOn = true
