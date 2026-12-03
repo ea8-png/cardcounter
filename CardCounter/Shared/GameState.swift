@@ -50,6 +50,9 @@ final class GameState: ObservableObject {
     private let deckLimitPerRank = 8
     /// v28：手牌数达到这个门槛才算"对局中"（两帮开局 20+ 张，低于 6 必是准备/结算）
     private let minHandForRound = 6
+    /// v28：连续多少帧看不到手牌才退出对局。防止单帧识别抖动导致进出对局反复清空状态。
+    private let exitRoundAfterFrames = 8
+    private var lowHandFrames = 0
 
     func newGame() {
         initialHand = []
@@ -61,6 +64,7 @@ final class GameState: ObservableObject {
         pendingSignature = [:]
         pendingFrames = [:]
         cooldownUntil = [:]
+        lowHandFrames = 0
         lastUpdate = nil
     }
 
@@ -77,16 +81,29 @@ final class GameState: ObservableObject {
     /// 手牌太少（准备/结算界面）就退出对局状态，停止记出牌。
     func updateCurrentHand(_ ranks: [String]) {
         currentHand = ranks
-        let inRound = ranks.count >= minHandForRound
-        if inRound != isInRound {
-            isInRound = inRound
-            // 进出对局时清空待确认签名，避免上一局的残留触发误记
-            pendingSignature = [:]
-            pendingFrames = [:]
-            cooldownUntil = [:]
+        let hasHand = ranks.count >= minHandForRound
+        if hasHand {
+            lowHandFrames = 0
+            if !isInRound {
+                // 连续看到足够手牌才进入对局，避免结算界面一两帧误命中就开门
+                isInRound = true
+                pendingSignature = [:]
+                pendingFrames = [:]
+                cooldownUntil = [:]
+            }
+            // 首帧没抓到手牌时，用后来抓到的第一手可信手牌补做初始手牌
+            if initialHand.isEmpty { initialHand = ranks }
+        } else if isInRound {
+            // 连续多帧看不到手牌才退出对局：单帧识别抖动不清空状态、不漏记
+            lowHandFrames += 1
+            if lowHandFrames >= exitRoundAfterFrames {
+                isInRound = false
+                lowHandFrames = 0
+                pendingSignature = [:]
+                pendingFrames = [:]
+                cooldownUntil = [:]
+            }
         }
-        // 首帧没抓到手牌时，用后来抓到的第一手可信手牌补做初始手牌
-        if initialHand.isEmpty && inRound { initialHand = ranks }
         recalculate()
     }
 
