@@ -149,14 +149,14 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     /// 把当前记牌状态画成一张紧凑的记牌器图（点数横排 + 每格张数，与游戏顶部记牌器同款），推给 PiP 显示层
     private func render() {
         guard let state = state else { return }
-        // 悬浮窗再缩小：440x92 -> 380x76（去掉标题行，只留牌面表格）
-        let size = CGSize(width: 380, height: 76)
+        // 悬浮窗再缩小：380x76 -> 300x60（用户反馈挡住上家的牌）
+        let size = CGSize(width: 300, height: 60)
         // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3，最后大小王
         let displayRanks = ["2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "BJ", "SJ"]
-        let cellW: CGFloat = 23
-        let x0: CGFloat = 23
-        let labelY: CGFloat = 3
-        let rowY: [CGFloat] = [15, 30, 45, 60]
+        let cellW: CGFloat = 18
+        let x0: CGFloat = 18
+        let labelY: CGFloat = 2
+        let rowY: [CGFloat] = [11, 23, 35, 47]
         // 只有三家要单字标签「上/左/右」；全局行（第一行）不写标签，用颜色区分
         let rowNames = ["", "上", "左", "右"]
         let rowSeats: [Seat?] = [nil, .selfPlayer, .left, .right]
@@ -175,16 +175,16 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             // 点数表头（横排对齐）
             for (i, r) in displayRanks.enumerated() {
                 let label = r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
-                (label as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: labelY, width: cellW, height: 11),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 8.5),
+                (label as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: labelY, width: cellW, height: 10),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 7.5),
                                      .foregroundColor: UIColor.lightGray, .paragraphStyle: center])
             }
             // 第一行=全局剩余（黄色数字，无标签）；后三行=上/左/右各点数出了几张（单字标签，只记张数）
             for (row, name) in rowNames.enumerated() {
                 let y = rowY[row]
                 if !name.isEmpty {
-                    (name as NSString).draw(in: CGRect(x: 2, y: y + 1, width: 23, height: 12),
-                        withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .bold),
+                    (name as NSString).draw(in: CGRect(x: 1, y: y - 1, width: 18, height: 12),
+                        withAttributes: [.font: UIFont.systemFont(ofSize: 10, weight: .bold),
                                          .foregroundColor: UIColor.white])
                 }
                 let counts = rowSeats[row].map { state.playedCounts(seat: $0) } ?? [:]
@@ -202,8 +202,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                     } else {
                         color = .white
                     }
-                    (text as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: y, width: cellW, height: 13),
-                        withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
+                    (text as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: y, width: cellW, height: 11),
+                        withAttributes: [.font: UIFont.systemFont(ofSize: 9, weight: .semibold),
                                          .foregroundColor: color, .paragraphStyle: center])
                 }
             }
