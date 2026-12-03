@@ -18,6 +18,9 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     private var didStart = false
     /// 状态回调：把 PiP 启动进度显示在界面上，便于诊断"悬浮窗没出现"
     var onStatus: ((String) -> Void)?
+    /// 新开一局回调：PiP 里点快进/跳过按钮时触发（PiP 窗口无法直接 tap，
+    /// 但系统播放控件有「快进 10 秒」按钮，其 skipByInterval 回调可借用）
+    var onNewRound: (() -> Void)?
     /// 已经成功入队的帧数（用于诊断显示层是否真的在渲染）
     private var enqueuedFrames = 0
     /// 显示层被系统中断的次数（-11847 Operation Interrupted）
@@ -157,7 +160,7 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             // 必须完全不透明：JPEG 无 alpha 通道，半透明底色合成后可能输出纯黑帧
             UIColor(red: 0.04, green: 0.09, blue: 0.18, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            let title = "记牌器  ·  已见 \(state.seenCount)/\(state.totalCards)"
+            let title = "记牌器  ·  已见 \(state.seenCount)/\(state.totalCards)   ⟳快进=新局"
             (title as NSString).draw(at: CGPoint(x: 10, y: 4),
                 withAttributes: [.font: UIFont.systemFont(ofSize: 13, weight: .semibold),
                                  .foregroundColor: UIColor.white])
@@ -327,6 +330,10 @@ extension OverlayPiPController: AVPictureInPictureSampleBufferPlaybackDelegate {
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     skipByInterval skipInterval: CMTime,
                                     completion completionHandler: @escaping () -> Void) {
+        // 借用 PiP 的「快进 10 秒」按钮作为「新开一局」刷新（PiP 窗口无法直接点按）
+        if skipInterval.seconds > 0 {
+            DispatchQueue.main.async { [weak self] in self?.onNewRound?() }
+        }
         completionHandler()
     }
 }
