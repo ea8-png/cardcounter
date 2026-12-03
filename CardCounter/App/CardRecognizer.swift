@@ -59,10 +59,12 @@ final class CardRecognizer {
     /// 识别三个出牌位，按座位分组
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         let roi = CGRect(x: 0.15, y: 0.30, width: 0.71, height: 0.287)
-        // 出牌识别：模板库已从 6 个扩到 12 个点数（3/4/5/6/7/8/9/10/J/Q/A/2）。
-        // 逐窗 NCC 下真牌能到 0.7+，牌背纹理一般 <0.6；阈值 0.72 宁可漏记不错记。
+        // 出牌识别：只保留 7 个清晰数字角标模板（10/2/4/7/A/K/Q）。
+        // v25 从结算界面抠的 8/9 是近乎纯色块、3/5/6 是牌背条纹，这些坏模板
+        // 在没有任何牌的准备/结算画面能刷出 0.8+ NCC → 没出牌就记数字、只有 8/9 读出。
+        // 删掉坏模板后：空白画面最高 0.43，真实出牌 0.48~0.58，阈值 0.50。
         let hits = match(image: image, roi: roi, templates: playedTemplates,
-                         size: CGSize(width: 48, height: 56), threshold: 0.72,
+                         size: CGSize(width: 48, height: 56), threshold: 0.50,
                          minDX: 35, minDY: 50)
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
         for h in hits {
