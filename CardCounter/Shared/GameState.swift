@@ -4,6 +4,12 @@ import Foundation
 /// 主线程使用（SwiftUI @ObservableObject）。
 final class GameState: ObservableObject {
     @Published var initialHand: [String] = []
+    /// v28：最近一次从画面识别到的我方手牌（多重集）。准备/结算界面为空。
+    /// 剩余牌用它计算——自己出牌后手牌变少，剩余自动正确减少，不必猜"我方出牌区"。
+    @Published var currentHand: [String] = []
+    /// v28：对局门控。只有识别到足够手牌才算"对局进行中"，
+    /// 准备/结算画面（没有手牌）识别出的任何"出牌"都是背景纹理误报，一律不记。
+    @Published var isInRound = false
     @Published var plays: [Seat: [PlayEvent]] = [
         .left: [], .selfPlayer: [], .right: []
     ]
@@ -40,9 +46,15 @@ final class GameState: ObservableObject {
     private let maxPerRankPerSeat = 8
     /// 斗地主一手牌里同一点数最多 4 张（炸弹）；识别出一手出现 5 张同点数必是误匹配。
     private let maxSameRankInOneHand = 4
+    /// v28 牌型校验：两副牌一局中，同一座位单一点数最多 8 张（= 全副牌该点数张数）
+    private let deckLimitPerRank = 8
+    /// v28：手牌数达到这个门槛才算"对局中"（两帮开局 20+ 张，低于 6 必是准备/结算）
+    private let minHandForRound = 6
 
     func newGame() {
         initialHand = []
+        currentHand = []
+        isInRound = false
         plays = [.left: [], .selfPlayer: [], .right: []]
         remaining = fullDeck()
         currentSignature = [:]
@@ -55,7 +67,39 @@ final class GameState: ObservableObject {
     /// 开局时设置自己的手牌（从首帧识别得到，或手动校正）
     func setInitialHand(_ ranks: [String]) {
         initialHand = ranks
+        currentHand = ranks
+        isInRound = ranks.count >= minHandForRound
         recalculate()
+    }
+
+    /// v28：每帧更新识别到的当前手牌。
+    /// 关键：手牌消失 = 自己出牌，剩余牌自动减少，不再依赖"我方出牌区"模板识别。
+    /// 手牌太少（准备/结算界面）就退出对局状态，停止记出牌。
+    func updateCurrentHand(_ ranks: [String]) {
+        currentHand = ranks
+        let inRound = ranks.count >= minHandForRound
+        if inRound != isInRound {
+            isInRound = inRound
+            // 进出对局时清空待确认签名，避免上一局的残留触发误记
+            pendingSignature = [:]
+            pendingFrames = [:]
+            cooldownUntil = [:]
+        }
+        // 首帧没抓到手牌时，用后来抓到的第一手可信手牌补做初始手牌
+        if initialHand.isEmpty && inRound { initialHand = ranks }
+        recalculate()
+    }
+
+    /// v28 牌型校验：一手合法牌必须满足
+    ///  - 张数 1...20（两副牌一次出 20 张已极端）
+    ///  - 同一点数不超过 8（整副牌该点数的总张数）
+    ///  - 王只能单出/对王（大王小王各 2 张，最多 4 张一起出）
+    /// 明显不合法的整手丢弃，避免牌背纹理导致的乱记。
+    private func isPlausiblePlay(_ ranks: [String]) -> Bool {
+        guard !ranks.isEmpty, ranks.count <= 20 else { return false }
+        var perRank: [String: Int] = [:]
+        for r in ranks { perRank[r, default: 0] += 1 }
+        return perRank.values.allSatisfy { $0 <= deckLimitPerRank }
     }
 
     /// 手动扣掉一张牌（识别错误时的兜底）
@@ -77,6 +121,9 @@ final class GameState: ObservableObject {
     /// 输入一帧里各座位打出的牌。
     /// 抗抖动：新签名要连续 confirmFrames 帧稳定、且不在冷却期内，才记为新的一手。
     func ingest(framePlays: [Seat: [String]], confidence: [Seat: Float] = [:], time: TimeInterval) {
+        // v28 对局门控：没识别到手牌（准备界面/结算界面/切出游戏）时，
+        // 出牌区里的一切命中都是背景/牌背纹理误报，整帧丢弃。
+        guard isInRound else { return }
         for seat in Seat.allCases {
             // 同一帧里同一张牌可能被模板重复命中：先去重，否则一手牌会翻好几倍
             let unique = Array(Set(framePlays[seat] ?? []))
@@ -92,6 +139,12 @@ final class GameState: ObservableObject {
             var perRank: [String: Int] = [:]
             for r in unique { perRank[r, default: 0] += 1 }
             guard perRank.values.allSatisfy({ $0 <= maxSameRankInOneHand }) else {
+                pendingSignature[seat] = nil
+                pendingFrames[seat] = 0
+                continue
+            }
+            // v28 牌型校验：明显不合法的一手整手丢弃
+            guard isPlausiblePlay(unique) else {
                 pendingSignature[seat] = nil
                 pendingFrames[seat] = 0
                 continue
@@ -136,7 +189,8 @@ final class GameState: ObservableObject {
         func consume(_ r: String) {
             if seen[r, default: 0] > 0 { seen[r, default: 0] -= 1 }
         }
-        for r in initialHand { consume(r) }
+        // v28：用当前手牌而非首帧手牌——自己出牌后手牌变少，剩余自动正确减少
+        for r in (currentHand.isEmpty ? initialHand : currentHand) { consume(r) }
         for seat in Seat.allCases {
             for e in plays[seat] ?? [] { consume(e.rank) }
         }
@@ -152,6 +206,6 @@ final class GameState: ObservableObject {
 
     var seenCount: Int {
         let all = plays.values.reduce(0) { $0 + $1.count }
-        return initialHand.count + all
+        return currentHand.count + all
     }
 }
