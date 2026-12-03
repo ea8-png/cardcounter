@@ -146,13 +146,23 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         }
     }
 
-    /// 把当前记牌状态画成一张 600x120 的图，推给 PiP 显示层
+    /// 把当前记牌状态画成一张紧凑的记牌器图（点数横排 + 每格张数，与游戏顶部记牌器同款），推给 PiP 显示层
     private func render() {
         guard let state = state else { return }
-        let size = CGSize(width: 600, height: 120)
+        // 悬浮窗缩小：600x120 -> 440x92
+        let size = CGSize(width: 440, height: 92)
+        // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3，最后大小王
+        let displayRanks = ["2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "BJ", "SJ"]
+        let cellW: CGFloat = 27
+        let x0: CGFloat = 27
+        let labelY: CGFloat = 16
+        let rowY: [CGFloat] = [28, 43, 58, 73]
+        let rowNames = ["全", "上", "左", "右"]
+        let rowSeats: [Seat?] = [nil, .selfPlayer, .left, .right]
+        let center = NSMutableParagraphStyle()
+        center.alignment = .center
         // 关键修复（黑屏真凶）：UIGraphicsImageRenderer 默认按主屏幕倍率（2x/3x）输出，
-        // JPEG 实际像素是 1200x240/1800x360，而格式描述声明的是 600x120 ——
-        // 尺寸不匹配导致 VideoToolbox 解码失败、PiP 永远黑屏。强制 scale=1 使像素与声明一致。
+        // JPEG 实际像素与格式描述声明不符会导致 VideoToolbox 解码失败、PiP 永远黑屏。强制 scale=1。
         let rfmt = UIGraphicsImageRendererFormat()
         rfmt.scale = 1
         rfmt.opaque = true
@@ -160,32 +170,37 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             // 必须完全不透明：JPEG 无 alpha 通道，半透明底色合成后可能输出纯黑帧
             UIColor(red: 0.04, green: 0.09, blue: 0.18, alpha: 1.0).setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            let title = "记牌器  ·  已见 \(state.seenCount)/\(state.totalCards)   ⟳快进=新局"
-            (title as NSString).draw(at: CGPoint(x: 10, y: 4),
-                withAttributes: [.font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+            let title = "记牌 \(state.seenCount)/\(state.totalCards)  ⟳快进=新局"
+            (title as NSString).draw(at: CGPoint(x: 5, y: 1),
+                withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
                                  .foregroundColor: UIColor.white])
-            let ranks = Deck.ranks + ["BJ", "SJ"]
-            let cellW: CGFloat = 39
-            for (i, r) in ranks.enumerated() {
-                let x = CGFloat(i) * cellW + 8
+            // 点数表头（横排对齐）
+            for (i, r) in displayRanks.enumerated() {
                 let label = r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
-                let n = state.remaining[r] ?? 0
-                (label as NSString).draw(in: CGRect(x: x, y: 22, width: cellW - 4, height: 12),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 10),
-                                     .foregroundColor: UIColor.lightGray])
-                (String(n) as NSString).draw(in: CGRect(x: x, y: 34, width: cellW - 4, height: 18),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 15, weight: .bold),
-                                     .foregroundColor: n == 0 ? UIColor.systemRed : UIColor.white])
+                (label as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: labelY, width: cellW, height: 11),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 8.5),
+                                     .foregroundColor: UIColor.lightGray, .paragraphStyle: center])
             }
-            var y: CGFloat = 56
-            for seat in Seat.allCases {
-                let list = state.plays[seat] ?? []
-                let text = list.map { $0.rank }.joined(separator: " ")
-                let line = "\(seat.label): \(text.isEmpty ? "-" : text)"
-                (line as NSString).draw(in: CGRect(x: 10, y: y, width: 580, height: 14),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 10),
-                                     .foregroundColor: UIColor.white])
-                y += 18
+            // 四行：「全」=全局剩余，「上/左/右」=各座位出了几张（只记张数，不列牌）
+            for (row, name) in rowNames.enumerated() {
+                let y = rowY[row]
+                (name as NSString).draw(in: CGRect(x: 2, y: y + 1, width: 23, height: 12),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .bold),
+                                     .foregroundColor: row == 0 ? UIColor.systemYellow : UIColor.white])
+                let counts = rowSeats[row].map { state.playedCounts(seat: $0) } ?? [:]
+                for (i, r) in displayRanks.enumerated() {
+                    let n: Int
+                    if row == 0 {
+                        n = state.remaining[r] ?? 0
+                    } else {
+                        n = counts[r] ?? 0
+                    }
+                    let text = n == 0 ? "·" : "\(n)"
+                    let color: UIColor = (row == 0 && n == 0) ? .systemRed : .white
+                    (text as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: y, width: cellW, height: 13),
+                        withAttributes: [.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
+                                         .foregroundColor: color, .paragraphStyle: center])
+                }
             }
         }
 
