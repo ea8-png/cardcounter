@@ -68,8 +68,21 @@ final class CardRecognizer {
                          minDX: 35, minDY: 50)
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
         for h in hits {
-            let seat: Seat = h.centerX < 0.36 ? .left : (h.centerX > 0.62 ? .right : .selfPlayer)
-            result[seat, default: []].append(h.rank)
+            // v28 分区修正（对照真实画面）：
+            //  - 顶部中央（y 靠上）是"上"家出的牌 → .selfPlayer（UI 里显示为"上"）
+            //  - 左侧是 .left，右侧是 .right
+            //  - 中间偏下是我方刚出的牌，不属于任何对手，直接跳过
+            // 之前只按 centerX 分三档，把"我方出的牌"误算进"上"，是"记错牌"的根因之一。
+            let seat: Seat?
+            if h.centerY < 0.42 {
+                seat = h.centerX < 0.32 ? .left : (h.centerX > 0.68 ? .right : .selfPlayer)
+            } else {
+                // 画面下半部分的出牌：只认左右两侧玩家，中间是我方自己的出牌区，不记
+                if h.centerX < 0.28 { seat = .left }
+                else if h.centerX > 0.72 { seat = .right }
+                else { seat = nil }
+            }
+            if let s = seat { result[s, default: []].append(h.rank) }
         }
         return result
     }
