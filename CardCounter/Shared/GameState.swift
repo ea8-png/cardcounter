@@ -34,7 +34,12 @@ final class GameState: ObservableObject {
     /// 出牌记录后的冷却时间：出牌画面会停留多帧，冷却期内不再重复计入
     private var cooldownUntil: [Seat: TimeInterval] = [:]
     private let confirmFrames = 3
-    private let cooldown: TimeInterval = 2.5
+    private let cooldown: TimeInterval = 4.0
+    /// 2 副牌每个点数总共 8 张；同一座位同一点数绝不可能超过这个数。
+    /// 超出的全部是重复计数（画面停留/识别抖动），直接丢弃。
+    private let maxPerRankPerSeat = 8
+    /// 斗地主一手牌里同一点数最多 4 张（炸弹）；识别出一手出现 5 张同点数必是误匹配。
+    private let maxSameRankInOneHand = 4
 
     func newGame() {
         initialHand = []
@@ -73,10 +78,20 @@ final class GameState: ObservableObject {
     /// 抗抖动：新签名要连续 confirmFrames 帧稳定、且不在冷却期内，才记为新的一手。
     func ingest(framePlays: [Seat: [String]], confidence: [Seat: Float] = [:], time: TimeInterval) {
         for seat in Seat.allCases {
-            let ranks = framePlays[seat] ?? []
-            let sig = ranks.sorted()
+            // 同一帧里同一张牌可能被模板重复命中：先去重，否则一手牌会翻好几倍
+            let unique = Array(Set(framePlays[seat] ?? []))
+            let sig = unique.sorted()
 
             if sig.isEmpty {
+                pendingSignature[seat] = nil
+                pendingFrames[seat] = 0
+                continue
+            }
+            // 牌型校验：斗地主一手同点数最多 4 张（炸弹），一帧识别出 5+ 张同点数
+            // 必是误匹配（牌背纹理/叠牌），整手丢弃。
+            var perRank: [String: Int] = [:]
+            for r in unique { perRank[r, default: 0] += 1 }
+            guard perRank.values.allSatisfy({ $0 <= maxSameRankInOneHand }) else {
                 pendingSignature[seat] = nil
                 pendingFrames[seat] = 0
                 continue
@@ -89,13 +104,19 @@ final class GameState: ObservableObject {
             if sig == pendingSignature[seat] {
                 pendingFrames[seat, default: 0] += 1
                 if pendingFrames[seat]! >= confirmFrames {
-                    for r in ranks {
+                    // 硬上限：每座位每点数最多 8 张（2 副牌的全部）。
+                    // 出牌画面停留时签名抖动会反复触发记账，没有上限就会记出 40 张这种荒谬值。
+                    var recorded = 0
+                    for r in unique {
+                        let already = plays[seat, default: []].reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
+                        guard already < maxPerRankPerSeat else { continue }
                         plays[seat, default: []].append(
                             PlayEvent(time: time, rank: r,
                                       confidence: confidence[seat] ?? 0, seat: seat)
                         )
+                        recorded += 1
                     }
-                    currentSignature[seat] = sig
+                    currentSignature[seat] = recorded > 0 ? sig : []
                     pendingSignature[seat] = nil
                     pendingFrames[seat] = 0
                     cooldownUntil[seat] = time + cooldown
