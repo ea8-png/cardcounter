@@ -137,8 +137,8 @@ final class CardRecognizer {
         // 模板 13 点数齐全（从原视频逐帧抠的干净数字，26x30 窗口，0.80 阈值）。
         // 离线验证：右家出的 5 得 0.96 分，第二候选 0.76——字体完全对上。
         let hits = match(image: image, roi: tableRegion, templates: playedTemplates,
-                         size: CGSize(width: 26, height: 30), threshold: 0.80,
-                         minDX: 22, minDY: 30, requireWhiteCard: true)
+                         size: CGSize(width: 28, height: 34), threshold: 0.80,
+                         minDX: 24, minDY: 34, requireWhiteCard: true)
         for h in hits {
             // 归一化全图坐标：tableRegion 起点 + 窗口在 ROI 内的相对位置
             let gx = tableRegion.minX + h.centerX * tableRegion.width
