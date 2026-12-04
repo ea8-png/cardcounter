@@ -16,13 +16,14 @@ final class CardRecognizer {
     private var prevPlayGrids: [Seat: [Float]] = [:]
     private let diffGridW = 96
     private let diffGridH = 96
-    /// v31：三家真实出牌区（归一化坐标，对照 1334x750 实拍）
-    ///  - 上家：顶部横排
-    ///  - 左家 / 右家：两侧竖排
+    /// v32：三家真实出牌区（归一化坐标，对照 1334x750 实拍）
+    ///  - 上家：画面中央偏上，出的牌竖着叠放（10 在上、6 在下）
+    ///  - 左家 / 右家：画面左右两侧中部
+    /// v31 曾把框设到顶部记牌器(y0.013)和两侧头像/牌背墙，完全没覆盖真实出牌区 → 误报。
     private let playRegions: [Seat: CGRect] = [
-        .selfPlayer: CGRect(x: 0.169, y: 0.013, width: 0.562, height: 0.114),
-        .left:       CGRect(x: 0.064, y: 0.053, width: 0.112, height: 0.587),
-        .right:      CGRect(x: 0.825, y: 0.053, width: 0.097, height: 0.587)
+        .selfPlayer: CGRect(x: 0.457, y: 0.187, width: 0.090, height: 0.360),
+        .left:       CGRect(x: 0.202, y: 0.293, width: 0.075, height: 0.140),
+        .right:      CGRect(x: 0.727, y: 0.293, width: 0.079, height: 0.140)
     ]
 
     init() {
@@ -63,8 +64,11 @@ final class CardRecognizer {
     func recognizeHand(in image: UIImage) -> [String] {
         // 底部手牌区域，归一化坐标（相对 1334x750）
         let roi = CGRect(x: 0.09, y: 0.627, width: 0.90, height: 0.306)
+        // v32：模板从旧视频的大字角标抠取（36x44 区域缩放到 24x24），
+        // 滑窗尺寸必须匹配 36x40，否则只认出 12 张（漏掉全部 5/2/9/3）。
+        // 32x36 是 v29 小角标模板的尺寸，套在大字角标上会大面积漏认。
         return match(image: image, roi: roi, templates: handTemplates,
-                     size: CGSize(width: 32, height: 36), threshold: 0.80,
+                     size: CGSize(width: 36, height: 40), threshold: 0.80,
                      minDX: 26, minDY: 40).map { $0.rank }
     }
 
@@ -111,8 +115,10 @@ final class CardRecognizer {
             guard let roi = playRegions[seat] else { continue }
             // 出牌角标与手牌角标是两套渲染，出牌模板只有 7 个可靠点数（10/2/4/7/A/K/Q）。
             // 坏模板（8/9/3/5/6）在牌背/记牌器上刷 0.8+，已删除。
+            // v32：出牌模板从旧视频大字角标抠取，滑窗尺寸 36x44。
+            // threshold 0.75 压住牌背/记牌器纹理误报（0.50 太松会刷屏）。
             let hits = match(image: image, roi: roi, templates: playedTemplates,
-                             size: CGSize(width: 48, height: 56), threshold: 0.50,
+                             size: CGSize(width: 36, height: 44), threshold: 0.75,
                              minDX: 22, minDY: 30)
             result[seat] = hits.map { $0.rank }
         }
