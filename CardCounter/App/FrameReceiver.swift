@@ -26,13 +26,7 @@ final class FrameReceiver: ObservableObject {
     @Published var inRound = false
     /// v28 诊断：最近一帧识别到的手牌张数
     @Published var handCountNow = 0
-    /// v31 诊断：三家出牌区最近一帧的帧间变化率（静止≈0，出牌 0.1~0.35）
-    @Published var playDiff: [Seat: Float] = [.left: 0, .selfPlayer: 0, .right: 0]
-    /// v31 诊断：边沿触发计数（每家出了几手）
-    @Published var edgeTriggers: [Seat: Int] = [.left: 0, .selfPlayer: 0, .right: 0]
     private let recognizer = CardRecognizer()
-    /// v31：上一帧各家是否处于"变化中"，用于检测 0→>0 的上升沿
-    private var diffActive: [Seat: Bool] = [.left: false, .selfPlayer: false, .right: false]
     private var observerToken: Any?
     private var isFirstFrame = true
     /// 广播扩展的竖屏 buffer 里横屏内容被旋转 90°：探测出的正确方向（nil = 未定，true = 顺时针转正）
@@ -159,38 +153,13 @@ final class FrameReceiver: ObservableObject {
                 self.inRound = self.state.isInRound
             }
 
-            // v31 边沿触发：先算三家出牌区的帧间差异。
-            // 静止期差异精确为 0；出牌瞬间跳到 0.1~0.35，结算界面 0.7~0.8。
-            let diffs = self.recognizer.playRegionDiff(in: image)
+            // v31b 简化：手牌已在 v30 锁定，不再需要帧间差分触发。
+            // 直接用三家真实出牌区 ROI 每帧识别，交给 GameState.ingest 的
+            // 签名去重 + 3 帧确认 + 冷却处理"同一手牌停留"的重复问题。
+            let plays = self.recognizer.recognizePlays(in: image)
             let t = Date().timeIntervalSince1970
-
-            // 只在"从静止进入变化"的上升沿识别并记账一次。
-            // 出牌动画期间会连续多帧有差异，但 diffActive 保持 true，不会重复触发。
-            var triggered: [Seat] = []
-            for seat in Seat.allCases {
-                let d = diffs[seat] ?? 0
-                let active = (d > 0.03)
-                if active && !(self.diffActive[seat] ?? false) {
-                    triggered.append(seat)
-                }
-                self.diffActive[seat] = active
-            }
-
-            // 只对触发的座位跑模板识别（静止期完全不跑 → 杜绝误报、省算力）
-            if !triggered.isEmpty {
-                let plays = self.recognizer.recognizePlays(in: image)
-                DispatchQueue.main.async {
-                    self.playDiff = diffs
-                    for seat in triggered {
-                        let ranks = plays[seat] ?? []
-                        self.state.ingestEdge(seat: seat, ranks: ranks, time: t)
-                        self.edgeTriggers[seat, default: 0] += 1
-                    }
-                }
-            } else {
-                DispatchQueue.main.async {
-                    self.playDiff = diffs
-                }
+            DispatchQueue.main.async {
+                self.state.ingest(framePlays: plays, time: t)
             }
         }
     }
@@ -202,10 +171,5 @@ final class FrameReceiver: ObservableObject {
         bestFrameDims = ""
         inRound = false
         handCountNow = 0
-        // v31：清空差分基准与触发状态，新局从静止重新检测
-        recognizer.resetPlayDiff()
-        diffActive = [.left: false, .selfPlayer: false, .right: false]
-        playDiff = [.left: 0, .selfPlayer: 0, .right: 0]
-        edgeTriggers = [.left: 0, .selfPlayer: 0, .right: 0]
     }
 }
