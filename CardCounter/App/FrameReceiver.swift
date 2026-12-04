@@ -198,9 +198,13 @@ final class FrameReceiver: ObservableObject {
         // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
         let isBest = handBest > bestScoreInternal
         if isBest { bestScoreInternal = handBest }
+        // 闭包里显式取值：Swift 要求跨线程闭包里的 self 成员写 self.，
+        // 先落到局部常量既满足语义也更安全
+        let idx = frameIndex
+        let bestNow = bestScoreInternal
 
         DispatchQueue.main.async {
-            self.framesReceived = frameIndex
+            self.framesReceived = idx
             self.frameDims = dims
             self.tplCount = self.recognizer.templateCount
             self.lastHandCount = hand.count
@@ -208,7 +212,7 @@ final class FrameReceiver: ObservableObject {
             self.handBestScore = handBest
             self.state.dbg = dbg
             if isBest {
-                self.bestScoreEver = bestScoreInternal
+                self.bestScoreEver = bestNow
                 self.bestFrameDims = dims
                 self.previewImage = image
             }
