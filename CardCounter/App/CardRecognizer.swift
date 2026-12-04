@@ -560,22 +560,25 @@ final class CardRecognizer {
                                   space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)
         else { return nil }
         ctx.interpolationQuality = .low
-        // CGBitmapContext 的坐标系原点在左下、y 向上，直接 draw 出来的数据是倒的
-        // （实测把牌角标分从 0.98 压到 0.51，就是"啥都不会读取"的真正原因）。
-        // 先把坐标系翻过来再画，data 第 0 行才与模板的左上原点一致。
-        if flipV {
-            ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: 1, y: -1)
-        }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         guard let data = ctx.data else { return nil }
         let p = data.assumingMemoryBound(to: UInt8.self)
 
+        // 真机上 ctx.draw 出来的 data 是上下颠倒的（实测牌角标匹配分只有 0.5 左右，
+        // 翻转后 0.98）。这里不靠修改 CTM，而是直接按行倒序拷贝 —— 结果确定，也不影响插值位置。
         let count = width * height
         var raw = [UInt8](repeating: 0, count: count)
         raw.withUnsafeMutableBufferPointer { dst in
             guard let d = dst.baseAddress else { return }
-            for i in 0..<count { d[i] = p[i] }
+            if flipV {
+                for j in 0..<height {
+                    let src = (height - 1 - j) * width
+                    let dstRow = j * width
+                    for i in 0..<width { d[dstRow + i] = p[src + i] }
+                }
+            } else {
+                for i in 0..<count { d[i] = p[i] }
+            }
         }
 
         var buf = [Float](repeating: 0, count: count)
