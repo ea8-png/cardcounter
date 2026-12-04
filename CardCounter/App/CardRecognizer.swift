@@ -25,6 +25,10 @@ final class CardRecognizer {
         .left:       CGRect(x: 0.202, y: 0.293, width: 0.075, height: 0.140),
         .right:      CGRect(x: 0.727, y: 0.293, width: 0.079, height: 0.140)
     ]
+    /// v35：整片桌面大滑窗（cardRecorder 思路——不框死位置，出牌堆会随牌数左右移动）。
+    /// 排除顶部记牌器(y<0.15)、底部手牌(y>0.62)、两侧头像(x<0.08/x>0.92)。
+    /// 牌背没有数字，天然不会被数字模板命中 → 不会像旧方案那样刷屏误报。
+    private let tableRegion = CGRect(x: 0.08, y: 0.15, width: 0.84, height: 0.47)
 
     init() {
         handTemplates = Self.load("hand_templates")
@@ -111,16 +115,28 @@ final class CardRecognizer {
     /// 而真实出牌区在顶部/两侧，中央是空桌面 → 认出来的都是误报）。
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
-        for seat in Seat.allCases {
-            guard let roi = playRegions[seat] else { continue }
-            // 出牌角标与手牌角标是两套渲染，出牌模板只有 7 个可靠点数（10/2/4/7/A/K/Q）。
-            // 坏模板（8/9/3/5/6）在牌背/记牌器上刷 0.8+，已删除。
-            // v32：出牌模板从旧视频大字角标抠取，滑窗尺寸 36x44。
-            // threshold 0.75 压住牌背/记牌器纹理误报（0.50 太松会刷屏）。
-            let hits = match(image: image, roi: roi, templates: playedTemplates,
-                             size: CGSize(width: 36, height: 44), threshold: 0.75,
-                             minDX: 22, minDY: 30)
-            result[seat] = hits.map { $0.rank }
+        // v35：cardRecorder 思路——整片桌面大滑窗找数字角标，再按 x 坐标归座位。
+        // 出牌堆会随牌数左右移动，固定小框会漏；大滑窗不会。
+        // 模板 13 点数齐全（从原视频逐帧抠的干净数字，26x30 窗口，0.80 阈值）。
+        // 离线验证：右家出的 5 得 0.96 分，第二候选 0.76——字体完全对上。
+        let hits = match(image: image, roi: tableRegion, templates: playedTemplates,
+                         size: CGSize(width: 26, height: 30), threshold: 0.80,
+                         minDX: 22, minDY: 30)
+        for h in hits {
+            // 归一化全图坐标：tableRegion 起点 + 窗口在 ROI 内的相对位置
+            let gx = tableRegion.minX + h.centerX * tableRegion.width
+            let gy = tableRegion.minY + h.centerY * tableRegion.height
+            let seat: Seat
+            if gy < 0.28 {
+                seat = .selfPlayer   // 上家：顶部中间
+            } else if gx < 0.35 {
+                seat = .left
+            } else if gx > 0.65 {
+                seat = .right
+            } else {
+                seat = .selfPlayer   // 中间：我方出的牌
+            }
+            result[seat, default: []].append(h.rank)
         }
         return result
     }
