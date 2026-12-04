@@ -171,11 +171,11 @@ final class FrameReceiver: ObservableObject {
         frameIndex += 1
         let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
 
-        // 1) 极轻量变化检测
+        // 1) 极轻量变化检测（v41：只在白卡区域上比，倒计时/头像动画不再触发）
         let changed = recognizer.sceneChanged(in: image)
 
-        // 2) 手牌：未稳定/画面变化/每 20 帧兜底 时重认
-        let needHand = changed.hand > 0.010 || !handStable || frameIndex % 20 == 1
+        // 2) 手牌：未稳定/画面变化/每 40 帧兜底 时重认
+        let needHand = changed.hand > 0.020 || !handStable || frameIndex % 40 == 1
         if needHand {
             let h = recognizer.recognizeHand(in: image)
             handCache = h
@@ -185,8 +185,8 @@ final class FrameReceiver: ObservableObject {
         let hand = handCache
         let inRoundNow = hand.count >= 6
 
-        // 3) 出牌：只有对局中才算；画面变了立刻算，静止时每 10 帧（约 5s）兜底一次
-        if inRoundNow && (changed.table > 0.004 || frameIndex % 10 == 0) {
+        // 3) 出牌：只有对局中才算；画面变了立刻算，静止时每 20 帧（约 10s）兜底一次
+        if inRoundNow && (changed.table > 0.020 || frameIndex % 20 == 0) {
             playsCache = recognizer.recognizePlays(in: image)
         } else if !inRoundNow {
             playsCache = [.left: [], .selfPlayer: [], .right: []]
