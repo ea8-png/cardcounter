@@ -18,6 +18,9 @@ final class GameState: ObservableObject {
         .left: [], .selfPlayer: [], .right: []
     ]
     @Published var remaining: [String: Int] = Deck.full()
+    /// v40：悬浮窗底部的诊断行（帧数/尺寸/手牌张数/分数/出牌命中数）。
+    /// 出问题时用户截一张悬浮窗的图，就能立刻分辨是"没收到帧"还是"模板没匹配上"。
+    @Published var dbg: String = ""
     @Published var isRecording = false
     @Published var lastUpdate: Date?
     /// 牌副数：1 = 54 张（单副），2 = 108 张（两副牌玩法，每点数 8 张、双王各 2 张）
@@ -108,6 +111,13 @@ final class GameState: ObservableObject {
                     pendingSignature = [:]
                     pendingFrames = [:]
                     cooldownUntil = [:]
+                }
+                // v40：锁定后只接受"手牌变少"——那是我自己出牌了（两帮没有摸牌，只会减少）。
+                // 旧版完全忽略后续手牌，导致自己出的牌永远不从剩余里扣，剩余数偏高。
+                // 变多一律当识别抖动丢弃，避免边缘误检出多一张牌把剩余数搅乱。
+                if ranks.count < currentHand.count && ranks.count >= minHandForRound {
+                    currentHand = ranks
+                    recalculate()
                 }
             }
             return
