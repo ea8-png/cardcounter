@@ -12,6 +12,18 @@ final class CardRecognizer {
     private let playedTemplates: [String: [Float]]
     /// 诊断：最近一次 match() 扫到的全局最高分（无论是否过阈值）
     private(set) var lastBestScore: Float = 0
+    /// v31：上一帧三家出牌区灰度（0...1），用于帧间差异边沿触发
+    private var prevPlayGrids: [Seat: [Float]] = [:]
+    private let diffGridW = 96
+    private let diffGridH = 96
+    /// v31：三家真实出牌区（归一化坐标，对照 1334x750 实拍）
+    ///  - 上家：顶部横排
+    ///  - 左家 / 右家：两侧竖排
+    private let playRegions: [Seat: CGRect] = [
+        .selfPlayer: CGRect(x: 0.169, y: 0.013, width: 0.562, height: 0.114),
+        .left:       CGRect(x: 0.064, y: 0.053, width: 0.112, height: 0.587),
+        .right:      CGRect(x: 0.825, y: 0.053, width: 0.097, height: 0.587)
+    ]
 
     init() {
         handTemplates = Self.load("hand_templates")
@@ -56,33 +68,53 @@ final class CardRecognizer {
                      minDX: 26, minDY: 40).map { $0.rank }
     }
 
-    /// 识别三个出牌位，按座位分组
-    func recognizePlays(in image: UIImage) -> [Seat: [String]] {
-        let roi = CGRect(x: 0.15, y: 0.30, width: 0.71, height: 0.287)
-        // 出牌识别：只保留 7 个清晰数字角标模板（10/2/4/7/A/K/Q）。
-        // v25 从结算界面抠的 8/9 是近乎纯色块、3/5/6 是牌背条纹，这些坏模板
-        // 在没有任何牌的准备/结算画面能刷出 0.8+ NCC → 没出牌就记数字、只有 8/9 读出。
-        // 删掉坏模板后：空白画面最高 0.43，真实出牌 0.48~0.58，阈值 0.50。
-        let hits = match(image: image, roi: roi, templates: playedTemplates,
-                         size: CGSize(width: 48, height: 56), threshold: 0.50,
-                         minDX: 35, minDY: 50)
-        var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
-        for h in hits {
-            // v28 分区修正（对照真实画面）：
-            //  - 顶部中央（y 靠上）是"上"家出的牌 → .selfPlayer（UI 里显示为"上"）
-            //  - 左侧是 .left，右侧是 .right
-            //  - 中间偏下是我方刚出的牌，不属于任何对手，直接跳过
-            // 之前只按 centerX 分三档，把"我方出的牌"误算进"上"，是"记错牌"的根因之一。
-            let seat: Seat?
-            if h.centerY < 0.42 {
-                seat = h.centerX < 0.32 ? .left : (h.centerX > 0.68 ? .right : .selfPlayer)
-            } else {
-                // 画面下半部分的出牌：只认左右两侧玩家，中间是我方自己的出牌区，不记
-                if h.centerX < 0.28 { seat = .left }
-                else if h.centerX > 0.72 { seat = .right }
-                else { seat = nil }
+    /// v31：计算三家出牌区相对上一帧的变化像素比例。
+    /// 视频验证：静止时精确 = 0，出牌时 0.10~0.35，结算界面 0.7~0.8。
+    /// 这是边沿触发的基础——静止期严格为 0，不会像签名法那样抖动重复计数。
+    /// 只算灰度差，极轻量，每帧都跑。
+    func playRegionDiff(in image: UIImage) -> [Seat: Float] {
+        var out: [Seat: Float] = [.left: 0, .selfPlayer: 0, .right: 0]
+        guard let cg = image.cgImage else {
+            prevPlayGrids = [:]
+            return out
+        }
+        let W = CGFloat(cg.width), H = CGFloat(cg.height)
+        for seat in Seat.allCases {
+            guard let roi = playRegions[seat] else { continue }
+            let px = CGRect(x: roi.minX * W, y: roi.minY * H,
+                            width: roi.width * W, height: roi.height * H)
+            guard let crop = cg.cropping(to: px),
+                  let g = rawGray(crop, width: diffGridW, height: diffGridH) else { continue }
+            if let prev = prevPlayGrids[seat], prev.count == g.count {
+                var changed = 0
+                for i in 0..<g.count {
+                    if abs(g[i] - prev[i]) > 0.16 { changed += 1 }  // 灰度差 > 40/255
+                }
+                out[seat] = Float(changed) / Float(g.count)
             }
-            if let s = seat { result[s, default: []].append(h.rank) }
+            prevPlayGrids[seat] = g
+        }
+        return out
+    }
+
+    /// 新局时清空差分的上一帧基准，避免上一局的画面残留触发
+    func resetPlayDiff() {
+        prevPlayGrids = [:]
+    }
+
+    /// 识别三个出牌位，按座位分组。
+    /// v31：改为三家各自独立 ROI（此前用中央大 ROI 按 centerX/centerY 猜座位，
+    /// 而真实出牌区在顶部/两侧，中央是空桌面 → 认出来的都是误报）。
+    func recognizePlays(in image: UIImage) -> [Seat: [String]] {
+        var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
+        for seat in Seat.allCases {
+            guard let roi = playRegions[seat] else { continue }
+            // 出牌角标与手牌角标是两套渲染，出牌模板只有 7 个可靠点数（10/2/4/7/A/K/Q）。
+            // 坏模板（8/9/3/5/6）在牌背/记牌器上刷 0.8+，已删除。
+            let hits = match(image: image, roi: roi, templates: playedTemplates,
+                             size: CGSize(width: 48, height: 56), threshold: 0.50,
+                             minDX: 22, minDY: 30)
+            result[seat] = hits.map { $0.rank }
         }
         return result
     }
@@ -175,6 +207,26 @@ final class CardRecognizer {
             if !clash { kept.append(h) }
         }
         return kept.sorted { $0.centerX < $1.centerX }
+    }
+
+    /// v31：CGImage -> 网格灰度（0...1，不做归一化），用于帧间像素差。
+    /// 与 grayBuffer 分开：差分需要保留绝对亮度，归一化会把静止画面也变成噪声。
+    private func rawGray(_ cg: CGImage, width: Int, height: Int) -> [Float]? {
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: width,
+                                  space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+        guard let data = ctx.data else { return nil }
+        let ptr = data.assumingMemoryBound(to: UInt8.self)
+        var vals = [Float]()
+        vals.reserveCapacity(width * height)
+        for j in 0..<height {
+            let rowBase = j * width
+            for i in 0..<width { vals.append(Float(ptr[rowBase + i]) / 255) }
+        }
+        return vals
     }
 
     /// CGImage -> 24x24 网格灰度，零均值单位方差
