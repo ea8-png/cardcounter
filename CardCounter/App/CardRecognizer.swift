@@ -121,7 +121,7 @@ final class CardRecognizer {
         // 离线验证：右家出的 5 得 0.96 分，第二候选 0.76——字体完全对上。
         let hits = match(image: image, roi: tableRegion, templates: playedTemplates,
                          size: CGSize(width: 26, height: 30), threshold: 0.80,
-                         minDX: 22, minDY: 30)
+                         minDX: 22, minDY: 30, requireWhiteCard: true)
         for h in hits {
             // 归一化全图坐标：tableRegion 起点 + 窗口在 ROI 内的相对位置
             let gx = tableRegion.minX + h.centerX * tableRegion.width
@@ -156,7 +156,8 @@ final class CardRecognizer {
                        size: CGSize,
                        threshold: Float,
                        minDX: CGFloat,
-                       minDY: CGFloat) -> [Hit] {
+                       minDY: CGFloat,
+                       requireWhiteCard: Bool = false) -> [Hit] {
         guard let cg = image.cgImage else { return [] }
         let W = CGFloat(cg.width), H = CGFloat(cg.height)
         let px = CGRect(x: roi.minX * W, y: roi.minY * H,
@@ -178,6 +179,33 @@ final class CardRecognizer {
         }
         lastBestScore = 0
 
+        // v35：白牌面检测。真出牌是「深色数字印在白牌上」，牌背/桌面/头像都是暗色。
+        // 离线统计：白牌亮像素(>0.62)占比 0.86，牌背 0.34，头像 0.5，桌面 0.0。
+        // 预计算亮像素积分图，查询任意窗口 O(1)，只有 >0.65 才是白牌面，挡掉 A/7 在暗纹理上的误报。
+        var brightIntegral: [Int]? = nil
+        if requireWhiteCard, let rawGrayBuf = rawGray(crop, width: gw, height: gh) {
+            var integral = [Int](repeating: 0, count: (gw + 1) * (gh + 1))
+            for j in 0..<gh {
+                for i in 0..<gw {
+                    let v = rawGrayBuf[j * gw + i] > 0.62 ? 1 : 0
+                    integral[(j + 1) * (gw + 1) + (i + 1)] =
+                        integral[j * (gw + 1) + (i + 1)]
+                        + integral[(j + 1) * (gw + 1) + i]
+                        - integral[j * (gw + 1) + i] + v
+                }
+            }
+            brightIntegral = integral
+        }
+        func isWhiteCard(_ x: Int, _ y: Int) -> Bool {
+            guard let integral = brightIntegral else { return true }
+            let x2 = x + 24, y2 = y + 24
+            let cnt = integral[y2 * (gw + 1) + x2]
+                    - integral[y * (gw + 1) + x2]
+                    - integral[y2 * (gw + 1) + x]
+                    + integral[y * (gw + 1) + x]
+            return Float(cnt) / Float(576) > 0.65
+        }
+
         var raw: [Hit] = []
         for (rank, tpl) in templates {
             // 逐窗归一化互相关（等价于 OpenCV TM_CCOEFF_NORMED，分数 ∈ [-1,1]）。
@@ -187,6 +215,11 @@ final class CardRecognizer {
             while y + 24 <= gh {
                 var x = 0
                 while x + 24 <= gw {
+                    // v35：暗色窗口（牌背/桌面/头像）直接跳过，不做 NCC
+                    if requireWhiteCard && !isWhiteCard(x, y) {
+                        x += 2
+                        continue
+                    }
                     var sum: Float = 0
                     var sumSq: Float = 0
                     var cross: Float = 0
