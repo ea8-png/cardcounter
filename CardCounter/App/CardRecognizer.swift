@@ -28,13 +28,20 @@ final class CardRecognizer {
     // MARK: - 模板
 
     /// 同一批点数的两个尺度：24x24 精匹配、6x6 粗筛。扁平存储避免嵌套数组的开销。
+    ///
+    /// v44：另存一份「掩膜版」——只保留第 2..19 列（数字本身），把它们重新归一化，
+    /// 其余列清零。桌面上的牌是叠着摆的，除最右边那张，每张只露出约 19px 的窄条，
+    /// 整窗模板（数字+花色）去比必然对不齐；只比数字列就稳得多。
     private struct TemplateSet {
         let ranks: [String]
-        let full: [Float]      // ranks.count * 576
-        let coarse: [Float]    // ranks.count * 36
+        let full: [Float]        // ranks.count * 576
+        let coarse: [Float]      // ranks.count * 36
+        let masked: [Float]      // ranks.count * 576（仅 2..19 列非零，且按这 432 像素归一化）
+        let coarseMasked: [Float] // ranks.count * 36（掩膜区域按 3x4 块平均）
         var count: Int { ranks.count }
 
-        static let empty = TemplateSet(ranks: [], full: [], coarse: [])
+        static let empty = TemplateSet(ranks: [], full: [], coarse: [],
+                                       masked: [], coarseMasked: [])
 
         static func build(_ dict: [String: [Float]]) -> TemplateSet {
             // 必须按 key 排序后再扁平化：match 里用「数组下标 × 576」定位模板，
@@ -43,15 +50,68 @@ final class CardRecognizer {
             var used: [String] = []
             var full = [Float]()
             var coarse = [Float]()
+            var masked = [Float]()
+            var coarseMasked = [Float]()
             full.reserveCapacity(keys.count * 576)
             coarse.reserveCapacity(keys.count * 36)
+            masked.reserveCapacity(keys.count * 576)
+            coarseMasked.reserveCapacity(keys.count * 36)
             for k in keys {
                 guard let t = dict[k], t.count == 576 else { continue }
                 used.append(k)
                 full.append(contentsOf: t)
                 coarse.append(contentsOf: pool6(t))
+                masked.append(contentsOf: maskedNorm(t))
+                coarseMasked.append(contentsOf: pool6Masked(t))
             }
-            return TemplateSet(ranks: used, full: full, coarse: coarse)
+            return TemplateSet(ranks: used, full: full, coarse: coarse,
+                               masked: masked, coarseMasked: coarseMasked)
+        }
+
+        /// 只对第 2..19 列（共 18 列 × 24 行 = 432 像素）做零均值单位方差，其余置 0。
+        /// 这样精算时只需要在这 432 个像素上算 cross，就等价于「只比数字」的 NCC。
+        private static func maskedNorm(_ t: [Float]) -> [Float] {
+            var out = [Float](repeating: 0, count: 576)
+            var sum: Float = 0
+            for j in 0..<24 {
+                for i in 2..<20 { sum += t[j * 24 + i] }
+            }
+            let mean = sum / 432
+            var acc: Float = 0
+            for j in 0..<24 {
+                for i in 2..<20 {
+                    let d = t[j * 24 + i] - mean
+                    acc += d * d
+                }
+            }
+            let sd = sqrt(acc / 432) + 1e-6
+            for j in 0..<24 {
+                for i in 2..<20 { out[j * 24 + i] = (t[j * 24 + i] - mean) / sd }
+            }
+            return out
+        }
+
+        /// 掩膜区域的 6x6 缩略：列 2..19 每 3 列一块、行每 4 行一块，再归一化。
+        private static func pool6Masked(_ t: [Float]) -> [Float] {
+            var out = [Float](repeating: 0, count: 36)
+            for j in 0..<6 {
+                for i in 0..<6 {
+                    var s: Float = 0
+                    for y in 0..<4 {
+                        let row = (j * 4 + y) * 24 + 2 + i * 3
+                        for x in 0..<3 { s += t[row + x] }
+                    }
+                    out[j * 6 + i] = s / 12
+                }
+            }
+            var mean: Float = 0
+            for v in out { mean += v }
+            mean /= 36
+            var acc: Float = 0
+            for v in out { acc += (v - mean) * (v - mean) }
+            let sd = sqrt(acc / 36) + 1e-6
+            for i in 0..<36 { out[i] = (out[i] - mean) / sd }
+            return out
         }
 
         /// 24x24 -> 6x6 块平均，再零均值单位方差。
@@ -238,15 +298,15 @@ final class CardRecognizer {
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
         let flip = vFlipDecided ?? true
         var hits = match(image: image, roi: tableRegion, set: played,
-                         size: CGSize(width: 28, height: 34), threshold: 0.82,
-                         minDX: 24, minDY: 34, requireWhiteCard: true,
-                         flipV: flip, radius: 2)
+                         size: CGSize(width: 28, height: 34), threshold: 0.75,
+                         minDX: 14, minDY: 34, requireWhiteCard: true,
+                         flipV: flip, masked: true, radius: 3)
         // 方向兜底：手牌还没自测出方向、或帧来源变了时走这里
         if hits.isEmpty {
             hits = match(image: image, roi: tableRegion, set: played,
-                         size: CGSize(width: 28, height: 34), threshold: 0.82,
-                         minDX: 24, minDY: 34, requireWhiteCard: true,
-                         flipV: !flip, radius: 2)
+                         size: CGSize(width: 28, height: 34), threshold: 0.75,
+                         minDX: 14, minDY: 34, requireWhiteCard: true,
+                         flipV: !flip, masked: true, radius: 3)
         }
         lastPlayCount = hits.count
         for h in hits {
@@ -320,6 +380,34 @@ final class CardRecognizer {
 
     private typealias Int32Ptr = UnsafePointer<Int32>
 
+    /// 掩膜版单窗 NCC：只比第 2..19 列（18 × 24 = 432 像素），窗口在这 432 像素上自己归一化。
+    /// 模板（TemplateSet.masked）已经按同样的 432 像素做过零均值单位方差，所以
+    /// `cross / 432 / sqrt(var)` 就是标准相关系数；被排除的右侧列不参与，
+    /// 叠牌时下一张牌压上来的那几列不会再拖低分数。
+    @inline(__always)
+    private func nccMasked(_ b: UnsafePointer<Float>, _ gw: Int, _ x: Int, _ y: Int,
+                           _ t: UnsafePointer<Float>) -> Float {
+        var sum: Float = 0
+        var sumSq: Float = 0
+        var cross: Float = 0
+        var row = y * gw + x + 2
+        var ti = 2
+        for _ in 0..<24 {
+            for i in 0..<18 {
+                let v = b[row + i]
+                sum += v
+                sumSq += v * v
+                cross += v * t[ti + i]
+            }
+            row += gw
+            ti += 24
+        }
+        let mean = sum / 432
+        let variance = sumSq / 432 - mean * mean
+        if variance <= 1e-6 { return -1 }
+        return cross / 432 / sqrt(variance)
+    }
+
     /// 积分图矩形和（w x h），O(1)。
     @inline(__always)
     private func rectSum(_ I: Int32Ptr, _ stride: Int, _ x: Int, _ y: Int,
@@ -340,6 +428,7 @@ final class CardRecognizer {
                        requireWhiteCard: Bool = false,
                        coarseThreshold: Float = 0.50,
                        flipV: Bool = true,
+                       masked: Bool = false,
                        radius: Int = 2) -> [Hit] {
         lastBestScore = 0
         guard let cg = image.cgImage, set.count > 0 else { return [] }
@@ -368,6 +457,14 @@ final class CardRecognizer {
         let ranks = set.ranks
         let n = ranks.count
 
+        // 掩膜参数：只统计列 2..19 时，块宽 3；整窗时块宽 4
+        let c0 = masked ? 2 : 0
+        let cw = masked ? 18 : 24
+        let blockW = cw / 6
+        let blockNorm = 1 / Float(blockW * 4 * 255)
+        // 掩膜后窗口变窄，白卡占比门槛要跟着放宽（K 那两张叠在一起时只有 0.60）
+        let whiteRatio: Float = masked ? 0.45 : 0.65
+        let coarseTpl = masked ? set.coarseMasked : set.coarse
 
         var coarseScore: [Float] = []
         var coarseX: [Int] = []
@@ -389,7 +486,7 @@ final class CardRecognizer {
         buf.withUnsafeBufferPointer { bp in
             integral.withUnsafeBufferPointer { ip in
                 bright.withUnsafeBufferPointer { wip in
-                    set.coarse.withUnsafeBufferPointer { cp in
+                    coarseTpl.withUnsafeBufferPointer { cp in
                         guard let base = bp.baseAddress,
                               let I = ip.baseAddress,
                               let T = cp.baseAddress else { return }
@@ -401,16 +498,16 @@ final class CardRecognizer {
                             while x + 24 <= gw {
                                 // 白卡预筛：出牌只可能印在牌面白底上，先排除桌面/牌背/头像
                                 if let wi = WI {
-                                    let cnt = rectSum(wi, stride, x, y, 24, 24)
-                                    if Float(cnt) / 576 <= 0.65 { x += 2; continue }
+                                    let cnt = rectSum(wi, stride, x + c0, y, cw, 24)
+                                    if Float(cnt) / Float(cw * 24) <= whiteRatio { x += 2; continue }
                                 }
-                                // 4x4 块和 -> 36 维缩略。积分图存的是 0...255 原值，
-                                // 块和除以 16*255 才回到 0...1 灰度
+                                // 块和 -> 36 维缩略。积分图存的是 0...255 原值，
+                                // 块和除以 blockW*4*255 才回到 0...1 灰度
                                 var m: Float = 0
                                 for j in 0..<6 {
                                     for i in 0..<6 {
-                                        let sm = rectSum(I, stride, x + i * 4, y + j * 4, 4, 4)
-                                        let v = Float(sm) * 0.0002450980392    // / (16*255)
+                                        let sm = rectSum(I, stride, x + c0 + i * blockW, y + j * 4, blockW, 4)
+                                        let v = Float(sm) * blockNorm
                                         v6[j * 6 + i] = v
                                         m += v
                                     }
@@ -495,7 +592,8 @@ final class CardRecognizer {
         let r = radius
 
         buf.withUnsafeBufferPointer { bp in
-            set.full.withUnsafeBufferPointer { fp in
+            let fullTpl = masked ? set.masked : set.full
+            fullTpl.withUnsafeBufferPointer { fp in
                 guard let base = bp.baseAddress, let F = fp.baseAddress else { return }
                 for c in 0..<clusterScore.count {
                     var bestScore: Float = -9
@@ -508,7 +606,9 @@ final class CardRecognizer {
                             let yy = clusterY[c] + dy
                             if xx < 0 || yy < 0 || xx + 24 > gw || yy + 24 > gh { continue }
                             for idx in clusterIdx[c] where idx >= 0 {
-                                let sc = ncc24(base, gw, xx, yy, F + Int(idx) * 576)
+                                let sc = masked
+                                    ? nccMasked(base, gw, xx, yy, F + Int(idx) * 576)
+                                    : ncc24(base, gw, xx, yy, F + Int(idx) * 576)
                                 if sc > bestScore {
                                     bestScore = sc
                                     bestRank = Int(idx)
