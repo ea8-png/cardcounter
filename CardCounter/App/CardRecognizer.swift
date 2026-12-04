@@ -31,7 +31,10 @@ final class CardRecognizer {
     /// v35：整片桌面大滑窗（cardRecorder 思路——不框死位置，出牌堆会随牌数左右移动）。
     /// 排除顶部记牌器(y<0.15)、底部手牌(y>0.62)、两侧头像(x<0.08/x>0.92)。
     /// 牌背没有数字，天然不会被数字模板命中 → 不会像旧方案那样刷屏误报。
-    private let tableRegion = CGRect(x: 0.08, y: 0.15, width: 0.84, height: 0.47)
+    /// v38：按用户实机红框标定的出牌区（1335x752 上 x250-1084 / y134-470）。
+    /// 之前 x0.08-0.92 太宽，会扫到两侧头像/牌堆，刷出一堆 8 的误报。
+    /// 红框只保留中央真正的出牌区域，左右收窄到 0.187-0.812。
+    private let tableRegion = CGRect(x: 0.187, y: 0.178, width: 0.625, height: 0.447)
 
     init() {
         handTemplates = Self.load("hand_templates")
@@ -77,13 +80,13 @@ final class CardRecognizer {
         // 32x36 是 v29 小角标模板的尺寸，套在大字角标上会大面积漏认。
         var hits = match(image: image, roi: roi, templates: handTemplates,
                          size: CGSize(width: 36, height: 40), threshold: 0.80,
-                         minDX: 26, minDY: 40)
+                         minDX: 26, minDY: 40, refine: true)
         // v37：大小王单独匹配。竖排 JOKER 14x50 窗口，阈值 0.85。
         // 离线验证（3 张实机截图）：图2 大王0.977/小王0.982，图3 找回 v36 漏掉的大王0.955。
         if !jokerTemplates.isEmpty {
             let jokerHits = match(image: image, roi: roi, templates: jokerTemplates,
                                   size: CGSize(width: 14, height: 50), threshold: 0.85,
-                                  minDX: 20, minDY: 36)
+                                  minDX: 20, minDY: 36, refine: true)
             hits.append(contentsOf: jokerHits)
         }
         // 按 x 排序，保持从左到右的手牌顺序
@@ -171,7 +174,8 @@ final class CardRecognizer {
                        threshold: Float,
                        minDX: CGFloat,
                        minDY: CGFloat,
-                       requireWhiteCard: Bool = false) -> [Hit] {
+                       requireWhiteCard: Bool = false,
+                       refine: Bool = false) -> [Hit] {
         guard let cg = image.cgImage else { return [] }
         let W = CGFloat(cg.width), H = CGFloat(cg.height)
         let px = CGRect(x: roi.minX * W, y: roi.minY * H,
@@ -221,10 +225,37 @@ final class CardRecognizer {
         }
 
         var raw: [Hit] = []
+        let n = Float(576)
+
+        // v38：网格 NCC（逐窗零均值归一化，等价 TM_CCOEFF_NORMED）
+        func ncc(_ x: Int, _ y: Int, _ tpl: [Float]) -> Float {
+            var sum: Float = 0
+            var sumSq: Float = 0
+            var cross: Float = 0
+            for j in 0..<24 {
+                let row = (y + j) * gw + x
+                for i in 0..<24 {
+                    let v = buf[row + i]
+                    sum += v
+                    sumSq += v * v
+                    cross += v * tpl[j * 24 + i]
+                }
+            }
+            let mean = sum / n
+            let variance = sumSq / n - mean * mean
+            // 方差过小的纯色窗口（牌背/桌面）直接跳过，避免除零放大噪声
+            if variance <= 1e-6 { return -1 }
+            return cross / n / sqrt(variance)
+        }
+
+        // v38：两阶段匹配。粗扫步长 2 格在 1334 基准下等于 3px 量化，
+        // 对齐误差会把刚好卡在阈值附近的牌漏掉——实测 J 真值 0.96 掉到 0.79、
+        // 第二张 8 掉到 0.799，都被 0.80 阈值挡在门外（"手牌又不会识别"的根因）。
+        // 解法：粗扫把阈值放低 0.10 收候选，再在 ±1 格内精修取最高分，精度回到 1.5px。
+        let coarseThreshold = refine ? max(threshold - 0.10, 0.60) : threshold
+        var coarse: [(rank: String, x: Int, y: Int, score: Float)] = []
+
         for (rank, tpl) in templates {
-            // 逐窗归一化互相关（等价于 OpenCV TM_CCOEFF_NORMED，分数 ∈ [-1,1]）。
-            // 之前用「全局归一化图 × 零均值模板」的点乘，分数能虚高到 1.05，
-            // 牌背纹理也能刷到 0.6+，阈值形同虚设 → 满屏误记牌。
             var y = 0
             while y + 24 <= gh {
                 var x = 0
@@ -234,34 +265,40 @@ final class CardRecognizer {
                         x += 2
                         continue
                     }
-                    var sum: Float = 0
-                    var sumSq: Float = 0
-                    var cross: Float = 0
-                    for j in 0..<24 {
-                        let row = (y + j) * gw + x
-                        for i in 0..<24 {
-                            let v = buf[row + i]
-                            sum += v
-                            sumSq += v * v
-                            cross += v * tpl[j * 24 + i]
-                        }
-                    }
-                    let n = Float(576)
-                    let mean = sum / n
-                    let variance = sumSq / n - mean * mean
-                    // 方差过小的纯色窗口（牌背/桌面）直接跳过，避免除零放大噪声
-                    if variance > 1e-6 {
-                        let score = cross / n / sqrt(variance)
-                        if score > lastBestScore { lastBestScore = score }
-                        if score >= threshold {
-                            raw.append(Hit(rank: rank, score: score,
-                                           centerX: (CGFloat(x) + 12) / CGFloat(gw),
-                                           centerY: (CGFloat(y) + 12) / CGFloat(gh)))
-                        }
+                    let score = ncc(x, y, tpl)
+                    if score > lastBestScore { lastBestScore = score }
+                    if score >= coarseThreshold {
+                        coarse.append((rank, x, y, score))
                     }
                     x += 2
                 }
                 y += 2
+            }
+        }
+
+        // 精修：对每个粗候选在 ±1 格（±1.5px）内找最高分
+        for c in coarse {
+            guard let tpl = templates[c.rank] else { continue }
+            var bestScore = c.score
+            var bx = c.x
+            var by = c.y
+            if refine {
+                for dy in -1...1 {
+                    for dx in -1...1 {
+                        if dx == 0 && dy == 0 { continue }
+                        let xx = c.x + dx
+                        let yy = c.y + dy
+                        if xx < 0 || yy < 0 || xx + 24 > gw || yy + 24 > gh { continue }
+                        let sc = ncc(xx, yy, tpl)
+                        if sc > bestScore { bestScore = sc; bx = xx; by = yy }
+                    }
+                }
+            }
+            if bestScore > lastBestScore { lastBestScore = bestScore }
+            if bestScore >= threshold {
+                raw.append(Hit(rank: c.rank, score: bestScore,
+                               centerX: (CGFloat(bx) + 12) / CGFloat(gw),
+                               centerY: (CGFloat(by) + 12) / CGFloat(gh)))
             }
         }
 
