@@ -94,6 +94,12 @@ final class CardRecognizer {
     /// 诊断：最近一次出牌识别命中数
     private(set) var lastPlayCount = 0
 
+    /// 实测的像素方向：true = 需要补偿翻转，nil = 还没测出来。
+    /// 第一次认手牌时两个方向都试一遍，选中的缓存下来，之后只跑一遍。
+    private var vFlipDecided: Bool?
+    /// 诊断：给悬浮窗看的当前方向（"F1" / "F0" / "?"）
+    private(set) var flipTag = "?"
+
     // MARK: - 区域
 
     /// 手牌区（差分 + 兜底全扫用）
@@ -184,20 +190,33 @@ final class CardRecognizer {
     func recognizeHand(in image: UIImage) -> [String] {
         var bestHits: [Hit] = []
         var bestScore: Float = 0
+        var usedFlip: Bool?
+        // 方向未定时两个方向都试；定了就只跑一个
+        let flips: [Bool] = vFlipDecided.map { [$0] } ?? [true, false]
         // 两级搜索：先手牌角标横带，命中不足再退回整块手牌区（换皮肤/换布局时只会变慢，不会漏）。
-        // 每级都试「补偿翻转」和「不翻转」两种——真机走 CGContext 出来是倒的，
-        // 但万一某条路径（比如直接给的 CGImage）本来就是正的，兜底一次就能自适应。
+        // 真机走 CGContext 出来是倒的（见 buildGrids），所以默认先试补偿翻转。
         for roi in [handBand, handRegion] {
-            for flip in [true, false] {
+            for flip in flips {
                 var h = match(image: image, roi: roi, set: hand,
                               size: CGSize(width: 36, height: 40), threshold: 0.80,
                               minDX: 26, minDY: 40, flipV: flip, radius: 2)
                 bestScore = max(bestScore, lastBestScore)
                 bothJokers(image: image, roi: roi, flipV: flip, into: &h)
-                if h.count > bestHits.count { bestHits = h }
+                if h.count > bestHits.count {
+                    bestHits = h
+                    usedFlip = flip
+                }
                 if bestHits.count >= 6 { break }
             }
             if bestHits.count >= 6 { break }
+        }
+        if bestHits.count >= 6, let f = usedFlip {
+            vFlipDecided = f
+            flipTag = f ? "F1" : "F0"
+        } else if vFlipDecided != nil {
+            // 之前定下的方向这次不灵了（换设备/系统版本变了），清掉缓存下帧重测
+            vFlipDecided = nil
+            flipTag = "?"
         }
         lastHandBest = bestScore
         return bestHits.sorted { $0.centerX < $1.centerX }.map { $0.rank }
@@ -217,16 +236,17 @@ final class CardRecognizer {
     /// 识别桌面出牌区，按座位分组。
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
+        let flip = vFlipDecided ?? true
         var hits = match(image: image, roi: tableRegion, set: played,
                          size: CGSize(width: 28, height: 34), threshold: 0.82,
                          minDX: 24, minDY: 34, requireWhiteCard: true,
-                         flipV: true, radius: 2)
-        // 方向兜底：正常情况不会走到这里
+                         flipV: flip, radius: 2)
+        // 方向兜底：手牌还没自测出方向、或帧来源变了时走这里
         if hits.isEmpty {
             hits = match(image: image, roi: tableRegion, set: played,
                          size: CGSize(width: 28, height: 34), threshold: 0.82,
                          minDX: 24, minDY: 34, requireWhiteCard: true,
-                         flipV: false, radius: 2)
+                         flipV: !flip, radius: 2)
         }
         lastPlayCount = hits.count
         for h in hits {
