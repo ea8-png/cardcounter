@@ -21,6 +21,7 @@ targets:
     resources:
       - path: CardCounter/Shared/hand_templates.json
       - path: CardCounter/Shared/played_templates.json
+      - path: CardCounter/Shared/joker_templates.json
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.cardcounter
