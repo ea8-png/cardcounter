@@ -150,7 +150,8 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
     private func render() {
         guard let state = state else { return }
         // 悬浮窗再缩小：380x76 -> 300x60（用户反馈挡住上家的牌）
-        let size = CGSize(width: 300, height: 60)
+        // v40：高度 +10，底部留一行诊断（帧数/尺寸/手牌/分数/出牌命中）
+        let size = CGSize(width: 300, height: 70)
         // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3，最后大小王
         let displayRanks = ["2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "BJ", "SJ"]
         let cellW: CGFloat = 18
@@ -206,6 +207,13 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                         withAttributes: [.font: UIFont.systemFont(ofSize: 9, weight: .semibold),
                                          .foregroundColor: color, .paragraphStyle: center])
                 }
+            }
+            // v40：底部诊断行。F=已处理帧数（0 说明没收到录屏帧）、后面是帧尺寸、
+            // 手=识别到的手牌张数、分=手牌最高 NCC（<0.6 说明画面/模板不对）、出=出牌命中数。
+            if !state.dbg.isEmpty {
+                (state.dbg as NSString).draw(in: CGRect(x: 2, y: 59, width: size.width - 4, height: 10),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 7),
+                                     .foregroundColor: UIColor(white: 0.62, alpha: 1)])
             }
         }
 
