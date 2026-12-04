@@ -42,6 +42,10 @@ final class GameState: ObservableObject {
     private var pendingFrames: [Seat: Int] = [:]
     /// 出牌记录后的冷却时间：出牌画面会停留多帧，冷却期内不再重复计入
     private var cooldownUntil: [Seat: TimeInterval] = [:]
+    /// 某座位连续多少帧没有牌，才认为这一手翻篇、清掉"已记录签名"
+    private let clearSignatureAfterEmptyFrames = 6
+    /// 各座位当前连续空帧数
+    private var emptyFrames: [Seat: Int] = [:]
     private let confirmFrames = 3
     private let cooldown: TimeInterval = 4.0
     /// 2 副牌每个点数总共 8 张；同一座位同一点数绝不可能超过这个数。
@@ -70,6 +74,7 @@ final class GameState: ObservableObject {
         currentSignature = [:]
         pendingSignature = [:]
         pendingFrames = [:]
+        emptyFrames = [:]
         cooldownUntil = [:]
         lowHandFrames = 0
         lastUpdate = nil
@@ -102,6 +107,7 @@ final class GameState: ObservableObject {
                     lowHandFrames = 0
                     pendingSignature = [:]
                     pendingFrames = [:]
+                    emptyFrames = [:]
                     cooldownUntil = [:]
                 }
             } else {
@@ -110,6 +116,7 @@ final class GameState: ObservableObject {
                     isInRound = true
                     pendingSignature = [:]
                     pendingFrames = [:]
+                    emptyFrames = [:]
                     cooldownUntil = [:]
                 }
                 // v40：锁定后只接受"手牌变少"——那是我自己出牌了（两帮没有摸牌，只会减少）。
@@ -134,6 +141,7 @@ final class GameState: ObservableObject {
                 lowHandFrames = 0
                 pendingSignature = [:]
                 pendingFrames = [:]
+                emptyFrames = [:]
                 cooldownUntil = [:]
                 recalculate()
             }
@@ -159,16 +167,16 @@ final class GameState: ObservableObject {
     /// 静止期差异精确为 0，只有画面真变了才触发一次。仍保留去重、牌型校验、硬上限兜底。
     func ingestEdge(seat: Seat, ranks: [String], confidence: Float = 0, time: TimeInterval) {
         guard isInRound else { return }
-        let unique = Array(Set(ranks))
-        let sig = unique.sorted()
+        // v44：同样保留张数（对子/三张不能被去重成一张）
+        let sig = ranks.sorted()
         guard !sig.isEmpty else { return }
-        guard isPlausiblePlay(unique) else { return }
+        guard isPlausiblePlay(sig) else { return }
         // 同一手牌停留期间画面静止、不产生差分，自然不会重复触发；
         // 这里再挡一次同签名，防止动画抖动导致的连击。
         guard sig != currentSignature[seat] else { return }
 
         var recorded = 0
-        for r in unique {
+        for r in sig {
             let already = plays[seat, default: []].reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
             guard already < maxPerRankPerSeat else { continue }
             plays[seat, default: []].append(
@@ -209,26 +217,32 @@ final class GameState: ObservableObject {
         // 出牌区里的一切命中都是背景/牌背纹理误报，整帧丢弃。
         guard isInRound else { return }
         for seat in Seat.allCases {
-            // 同一帧里同一张牌可能被模板重复命中：先去重，否则一手牌会翻好几倍
-            let unique = Array(Set(framePlays[seat] ?? []))
-            let sig = unique.sorted()
+            // v44：一手牌里的张数必须保留！旧代码用 Set 去重，出一对 2 只记 1 张、
+            // 出三个 7 只记 1 张 —— 这是"出牌漏很多"的主因（比识别漏更致命）。
+            // 同一张牌被模板重复命中由匹配端的 NMS(minDX) 负责，这里不再去重。
+            let sig = (framePlays[seat] ?? []).sorted()
 
             if sig.isEmpty {
                 pendingSignature[seat] = nil
                 pendingFrames[seat] = 0
+                // 某座位连续若干帧都没牌 = 这一手已经翻篇，清掉"已记录签名"。
+                // 否则同一座位再出一手同点数的牌（例如先后各出一张 2）会被当成重复而漏记。
+                let e = (emptyFrames[seat] ?? 0) + 1
+                emptyFrames[seat] = e
+                if e >= clearSignatureAfterEmptyFrames { currentSignature[seat] = nil }
                 continue
             }
-            // 牌型校验：斗地主一手同点数最多 4 张（炸弹），一帧识别出 5+ 张同点数
-            // 必是误匹配（牌背纹理/叠牌），整手丢弃。
+            emptyFrames[seat] = 0
+            // 牌型校验：一手同点数最多 8 张（两副牌该点数总量），超了必是误匹配
             var perRank: [String: Int] = [:]
-            for r in unique { perRank[r, default: 0] += 1 }
+            for r in sig { perRank[r, default: 0] += 1 }
             guard perRank.values.allSatisfy({ $0 <= maxSameRankInOneHand }) else {
                 pendingSignature[seat] = nil
                 pendingFrames[seat] = 0
                 continue
             }
             // v28 牌型校验：明显不合法的一手整手丢弃
-            guard isPlausiblePlay(unique) else {
+            guard isPlausiblePlay(sig) else {
                 pendingSignature[seat] = nil
                 pendingFrames[seat] = 0
                 continue
@@ -244,7 +258,7 @@ final class GameState: ObservableObject {
                     // 硬上限：每座位每点数最多 8 张（2 副牌的全部）。
                     // 出牌画面停留时签名抖动会反复触发记账，没有上限就会记出 40 张这种荒谬值。
                     var recorded = 0
-                    for r in unique {
+                    for r in sig {
                         let already = plays[seat, default: []].reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
                         guard already < maxPerRankPerSeat else { continue }
                         plays[seat, default: []].append(
