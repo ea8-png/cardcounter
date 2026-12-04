@@ -182,41 +182,52 @@ final class CardRecognizer {
 
     /// 识别底部手牌（开局用），返回点数数组（左到右）
     func recognizeHand(in image: UIImage) -> [String] {
-        // v41：先在手牌横带里找。横带是实测标定的，万一换皮肤/换布局会整体失效，
-        // 因此命中数不足时回退到整块手牌区再扫一次 —— 只会慢，不会漏。
-        var hits = match(image: image, roi: handBand, set: hand,
-                         size: CGSize(width: 36, height: 40), threshold: 0.80,
-                         minDX: 26, minDY: 40, radius: 2)
-        // 必须在大小王那次匹配之前取：王匹配会把 lastBestScore 覆盖掉
-        var best = lastBestScore
-        bothJokers(image: image, roi: handBand, into: &hits)
-        if hits.count < 6 {
-            hits = match(image: image, roi: handRegion, set: hand,
-                         size: CGSize(width: 36, height: 40), threshold: 0.80,
-                         minDX: 26, minDY: 40, radius: 2)
-            best = max(best, lastBestScore)
-            bothJokers(image: image, roi: handRegion, into: &hits)
+        var bestHits: [Hit] = []
+        var bestScore: Float = 0
+        // 两级搜索：先手牌角标横带，命中不足再退回整块手牌区（换皮肤/换布局时只会变慢，不会漏）。
+        // 每级都试「补偿翻转」和「不翻转」两种——真机走 CGContext 出来是倒的，
+        // 但万一某条路径（比如直接给的 CGImage）本来就是正的，兜底一次就能自适应。
+        for roi in [handBand, handRegion] {
+            for flip in [true, false] {
+                var h = match(image: image, roi: roi, set: hand,
+                              size: CGSize(width: 36, height: 40), threshold: 0.80,
+                              minDX: 26, minDY: 40, flipV: flip, radius: 2)
+                bestScore = max(bestScore, lastBestScore)
+                bothJokers(image: image, roi: roi, flipV: flip, into: &h)
+                if h.count > bestHits.count { bestHits = h }
+                if bestHits.count >= 6 { break }
+            }
+            if bestHits.count >= 6 { break }
         }
-        lastHandBest = best
-        return hits.sorted { $0.centerX < $1.centerX }.map { $0.rank }
+        lastHandBest = bestScore
+        return bestHits.sorted { $0.centerX < $1.centerX }.map { $0.rank }
     }
 
     /// 大小王：竖排 JOKER，14x50 窗口，独立阈值。
-    private func bothJokers(image: UIImage, roi: CGRect, into hits: inout [Hit]) {
+    private func bothJokers(image: UIImage, roi: CGRect, flipV: Bool, into hits: inout [Hit]) {
         guard joker.count > 0 else { return }
         // 阈值 0.93：数字牌的左边缘会被王模板刷到 0.87-0.89，而真实王角标能到 0.94-0.98，
         // 抬到 0.93 只留真命中（宁可漏一张，不要在"大/小"两列里凭空扣牌）
         hits.append(contentsOf: match(image: image, roi: roi, set: joker,
                                       size: CGSize(width: 14, height: 50), threshold: 0.93,
-                                      minDX: 30, minDY: 40, coarseThreshold: 0, radius: 2))
+                                      minDX: 30, minDY: 40, coarseThreshold: 0,
+                                      flipV: flipV, radius: 2))
     }
 
     /// 识别桌面出牌区，按座位分组。
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
-        let hits = match(image: image, roi: tableRegion, set: played,
+        var hits = match(image: image, roi: tableRegion, set: played,
                          size: CGSize(width: 28, height: 34), threshold: 0.82,
-                         minDX: 24, minDY: 34, requireWhiteCard: true, radius: 2)
+                         minDX: 24, minDY: 34, requireWhiteCard: true,
+                         flipV: true, radius: 2)
+        // 方向兜底：正常情况不会走到这里
+        if hits.isEmpty {
+            hits = match(image: image, roi: tableRegion, set: played,
+                         size: CGSize(width: 28, height: 34), threshold: 0.82,
+                         minDX: 24, minDY: 34, requireWhiteCard: true,
+                         flipV: false, radius: 2)
+        }
         lastPlayCount = hits.count
         for h in hits {
             // 归一化全图坐标：tableRegion 起点 + 窗口在 ROI 内的相对位置
@@ -308,6 +319,7 @@ final class CardRecognizer {
                        minDY: CGFloat,
                        requireWhiteCard: Bool = false,
                        coarseThreshold: Float = 0.50,
+                       flipV: Bool = true,
                        radius: Int = 2) -> [Hit] {
         lastBestScore = 0
         guard let cg = image.cgImage, set.count > 0 else { return [] }
@@ -325,7 +337,8 @@ final class CardRecognizer {
         guard gw > 30, gh > 30 else { return [] }
 
         // 一次绘制同时得到：归一化浮点缓冲（精算用）+ 定点积分图（块和 / 均值 / 方差）
-        guard let grids = buildGrids(crop, width: gw, height: gh, withBright: requireWhiteCard)
+        guard let grids = buildGrids(crop, width: gw, height: gh,
+                                     withBright: requireWhiteCard, flipV: flipV)
         else { return [] }
         let buf = grids.buf
         let integral = grids.integral
@@ -518,7 +531,8 @@ final class CardRecognizer {
     ///
     /// 用整数积分图而不是浮点累加，是因为 gw*gh 最大十几万，Float 累加到十万量级后
     /// 相邻像素的差分会被尾数精度吃掉，块和会失真。整数量化后精度是 1/255，稳得多。
-    private func buildGrids(_ cg: CGImage, width: Int, height: Int, withBright: Bool)
+    private func buildGrids(_ cg: CGImage, width: Int, height: Int,
+                            withBright: Bool, flipV: Bool)
         -> (buf: [Float], integral: [Int32], bright: [Int32])? {
         let cs = CGColorSpaceCreateDeviceGray()
         guard let ctx = CGContext(data: nil, width: width, height: height,
@@ -526,7 +540,13 @@ final class CardRecognizer {
                                   space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue)
         else { return nil }
         ctx.interpolationQuality = .low
-        // CGContext 的 bitmap data 第 0 行就是图像顶部，与模板左上原点一致，不要翻转
+        // CGBitmapContext 的坐标系原点在左下、y 向上，直接 draw 出来的数据是倒的
+        // （实测把牌角标分从 0.98 压到 0.51，就是"啥都不会读取"的真正原因）。
+        // 先把坐标系翻过来再画，data 第 0 行才与模板的左上原点一致。
+        if flipV {
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+        }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
         guard let data = ctx.data else { return nil }
         let p = data.assumingMemoryBound(to: UInt8.self)
