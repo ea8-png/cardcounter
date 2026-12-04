@@ -3,35 +3,55 @@ import UIKit
 import Combine
 
 /// 监听扩展的 Darwin 通知，读取 App Group 里的最新帧，跑识别，喂给 GameState。
+///
+/// v40 重写（"啥都不会读取了"）：
+///  1. 单帧识别很重（几十万窗口 × 13 模板），而帧每 0.5s 来一张。
+///     旧实现每次都往串行队列里塞任务，队列永远追不上实时画面 → 手牌锁不上、出牌记不到。
+///     现在同一时刻只处理一帧，处理期间的触发只记一个"待办"，做完立刻补最新帧，绝不堆积。
+///  2. 识别改成事件驱动：每帧只算手牌区/桌面区的降采样差分（约 1ms），
+///     画面变了才跑模板匹配；静止时几乎不耗 CPU。
 final class FrameReceiver: ObservableObject {
     let state: GameState
-    /// 诊断：累计收到的帧数（0 = 录屏没启动或扩展没跑）
+    /// 诊断：累计处理的帧数（0 = 录屏没启动或扩展没跑）
     @Published var framesReceived = 0
-    /// 诊断：最近一帧识别到的手牌张数（0 且帧数在涨 = 模板与游戏不匹配）
+    /// 诊断：最近一帧识别到的手牌张数
     @Published var lastHandCount = 0
-    /// 诊断：录屏扩展是否启动过（false = 没用扩展录 / 扩展没被选中）
+    /// 诊断：录屏扩展是否启动过
     @Published var extensionStarted = false
-    /// 诊断：最近一帧的像素尺寸（如 "1000x562"）
+    /// 诊断：最近一帧的像素尺寸（如 "1001x563"）
     @Published var frameDims = ""
-    /// 诊断：手牌模板匹配最高分（阈值 0.80，接近说明差一点，很低说明画面根本不对）
+    /// 诊断：手牌模板匹配最高分（阈值 0.80）
     @Published var handBestScore: Float = 0
-    /// 诊断：已加载模板个数（0 = JSON 没加载成功，会精确 0 命中）
+    /// 诊断：已加载模板个数
     @Published var tplCount = 0
-    /// 诊断：历史最高分（切回 App 后不会被新帧覆盖）
+    /// 诊断：历史最高分
     @Published var bestScoreEver: Float = 0
-    /// 诊断：历史最高分那一帧的画面快照（App 页面里直接显示，可截图给开发者分析）
+    /// 诊断：历史最高分那一帧的画面快照
     @Published var previewImage: UIImage?
     @Published var bestFrameDims = ""
-    /// v28 诊断：当前是否处于对局中（识别到手牌）。false 时不会记任何出牌
     @Published var inRound = false
-    /// v28 诊断：最近一帧识别到的手牌张数
     @Published var handCountNow = 0
+
     private let recognizer = CardRecognizer()
-    private var observerToken: Any?
-    private var isFirstFrame = true
-    /// 广播扩展的竖屏 buffer 里横屏内容被旋转 90°：探测出的正确方向（nil = 未定，true = 顺时针转正）
+    private var observerTokens: [Any] = []
+    /// 观察者指针（CFNotificationCenter 按这个指针注销）
+    private var observerPtr: UnsafeMutableRawPointer?
+    /// 广播扩展的竖屏 buffer 里横屏内容被旋转 90°：探测出的正确方向（nil = 未定，true = 顺时针）
     private var fixedOrientation: Bool?
     private let queue = DispatchQueue(label: "counter.recognize", qos: .userInitiated)
+
+    /// 单帧在飞标志 + 待办标志（只在主线程读写）
+    private var busy = false
+    private var pending = false
+
+    /// 识别缓存（只在识别队列读写）
+    private var handCache: [String] = []
+    private var playsCache: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
+    /// 手牌是否已经稳定认出来（稳定后只在画面变化时重认）
+    private var handStable = false
+    private var frameIndex = 0
+    /// 历史最高分（识别队列使用，主线程只读）
+    private var bestScoreInternal: Float = 0
 
     init(state: GameState) {
         self.state = state
@@ -39,16 +59,17 @@ final class FrameReceiver: ObservableObject {
     }
 
     deinit {
-        CFNotificationCenterRemoveObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            Unmanaged.passUnretained(self).toOpaque(), nil, nil)
+        guard let ptr = observerPtr else { return }
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterRemoveObserver(center, ptr, nil, nil)
     }
 
     private func setupObserver() {
         // C 回调不能捕获 self，用 opaque 指针传 self
         let ctx = Unmanaged.passUnretained(self).toOpaque()
+        observerPtr = ctx
         let center = CFNotificationCenterGetDarwinNotifyCenter()
-        observerToken = CFNotificationCenterAddObserver(
+        let token = CFNotificationCenterAddObserver(
             center, ctx,
             { _, observer, _, _, _ in
                 guard let observer = observer else { return }
@@ -57,8 +78,9 @@ final class FrameReceiver: ObservableObject {
             },
             Config.frameNotification as CFString, ctx,
             .deliverImmediately)
+        observerTokens.append(token)
         // 扩展启动/结束心跳
-        CFNotificationCenterAddObserver(
+        let token2 = CFNotificationCenterAddObserver(
             center, ctx,
             { _, observer, _, _, _ in
                 guard let observer = observer else { return }
@@ -67,7 +89,8 @@ final class FrameReceiver: ObservableObject {
             },
             Config.startedNotification as CFString, ctx,
             .deliverImmediately)
-        CFNotificationCenterAddObserver(
+        observerTokens.append(token2)
+        let token3 = CFNotificationCenterAddObserver(
             center, ctx,
             { _, observer, _, _, _ in
                 guard let observer = observer else { return }
@@ -76,11 +99,10 @@ final class FrameReceiver: ObservableObject {
             },
             Config.finishedNotification as CFString, ctx,
             .deliverImmediately)
+        observerTokens.append(token3)
     }
 
     /// 方向自适应：竖帧 = 横屏内容被旋转 90° 装进了竖屏 buffer。
-    /// 顺/逆时针各转一次真像素，各跑一次手牌匹配，分高的方向锁定复用。
-    /// 注意 UIImage 的 orientation 标签不会真正旋转 cgImage，必须真转像素。
     private func autoOrient(_ image: UIImage) -> UIImage {
         guard let cg = image.cgImage else { return image }
         if cg.width >= cg.height {
@@ -115,57 +137,94 @@ final class FrameReceiver: ObservableObject {
         return ctx.makeImage() ?? cg
     }
 
+    /// 帧通知可能来自任意线程：统一回主线程做「单帧在飞」调度
     private func onFrame() {
+        DispatchQueue.main.async { [weak self] in
+            self?.schedule()
+        }
+    }
+
+    private func schedule() {
+        guard !busy else {
+            pending = true        // 只记一个待办，不排队
+            return
+        }
+        busy = true
         queue.async { [weak self] in
-            guard let self = self,
-                  let path = Config.latestFrameURL?.path,
-                  let raw = UIImage(contentsOfFile: path) else { return }
-            let image = self.autoOrient(raw)
-            let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
+            guard let self = self else { return }
+            autoreleasepool { self.processLatestFrame() }
             DispatchQueue.main.async {
-                self.framesReceived += 1
-                self.frameDims = dims
-                if self.framesReceived == 1 { self.tplCount = self.recognizer.templateCount }
-            }
-
-            // v28：每帧都识别手牌（不只首帧）。手牌消失 = 自己出牌，
-            // 由 GameState.updateCurrentHand 用当前手牌重新算剩余，比识别"我方出牌区"可靠得多。
-            let hand = self.recognizer.recognizeHand(in: image)
-            let best = self.recognizer.lastBestScore
-
-            // 诊断：历史最高分那一帧的画面（切回 App 后不会被 App 界面帧覆盖）
-            if best > self.bestScoreEver {
-                self.bestScoreEver = best
-                let bestDims = dims
-                let bestImg = image
-                DispatchQueue.main.async {
-                    self.bestFrameDims = bestDims
-                    self.previewImage = bestImg
+                self.busy = false
+                if self.pending {
+                    self.pending = false
+                    self.schedule()
                 }
-            }
-
-            let handCount = hand.count
-            DispatchQueue.main.async {
-                self.lastHandCount = handCount
-                self.handCountNow = handCount
-                self.handBestScore = best
-                self.state.updateCurrentHand(hand)
-                self.inRound = self.state.isInRound
-            }
-
-            // v31b 简化：手牌已在 v30 锁定，不再需要帧间差分触发。
-            // 直接用三家真实出牌区 ROI 每帧识别，交给 GameState.ingest 的
-            // 签名去重 + 3 帧确认 + 冷却处理"同一手牌停留"的重复问题。
-            let plays = self.recognizer.recognizePlays(in: image)
-            let t = Date().timeIntervalSince1970
-            DispatchQueue.main.async {
-                self.state.ingest(framePlays: plays, time: t)
             }
         }
     }
 
+    /// 只读最新一帧：中间积压的帧直接跳过（上一帧过期就没意义，还会让结果滞后几秒）
+    private func processLatestFrame() {
+        guard let path = Config.latestFrameURL?.path,
+              let raw = UIImage(contentsOfFile: path) else { return }
+        let image = autoOrient(raw)
+        frameIndex += 1
+        let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
+
+        // 1) 极轻量变化检测
+        let changed = recognizer.sceneChanged(in: image)
+
+        // 2) 手牌：未稳定/画面变化/每 20 帧兜底 时重认
+        let needHand = changed.hand > 0.010 || !handStable || frameIndex % 20 == 1
+        if needHand {
+            let h = recognizer.recognizeHand(in: image)
+            handCache = h
+            handStable = h.count >= 6
+        }
+        let handBest = recognizer.lastHandBest
+        let hand = handCache
+        let inRoundNow = hand.count >= 6
+
+        // 3) 出牌：只有对局中才算；画面变了立刻算，静止时每 10 帧（约 5s）兜底一次
+        if inRoundNow && (changed.table > 0.004 || frameIndex % 10 == 0) {
+            playsCache = recognizer.recognizePlays(in: image)
+        } else if !inRoundNow {
+            playsCache = [.left: [], .selfPlayer: [], .right: []]
+        }
+        let plays = playsCache
+        let playTotal = plays.values.reduce(0) { $0 + $1.count }
+        let dbg = "F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
+
+        // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
+        let isBest = handBest > bestScoreInternal
+        if isBest { bestScoreInternal = handBest }
+
+        DispatchQueue.main.async {
+            self.framesReceived = frameIndex
+            self.frameDims = dims
+            self.tplCount = self.recognizer.templateCount
+            self.lastHandCount = hand.count
+            self.handCountNow = hand.count
+            self.handBestScore = handBest
+            self.state.dbg = dbg
+            if isBest {
+                self.bestScoreEver = bestScoreInternal
+                self.bestFrameDims = dims
+                self.previewImage = image
+            }
+            self.state.updateCurrentHand(hand)
+            self.state.ingest(framePlays: plays, time: Date().timeIntervalSince1970)
+            self.inRound = self.state.isInRound
+        }
+    }
+
     func reset() {
-        isFirstFrame = true
+        handCache = []
+        playsCache = [.left: [], .selfPlayer: [], .right: []]
+        handStable = false
+        frameIndex = 0
+        bestScoreInternal = 0
+        recognizer.resetDiffs()
         bestScoreEver = 0
         previewImage = nil
         bestFrameDims = ""
