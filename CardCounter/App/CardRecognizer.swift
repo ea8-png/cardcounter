@@ -10,6 +10,9 @@ import UIKit
 final class CardRecognizer {
     private let handTemplates: [String: [Float]]
     private let playedTemplates: [String: [Float]]
+    /// v37：大小王角标是竖排 JOKER（14x50 窗口），与横排数字模板结构不同，
+    /// 单独一份模板、单独一次匹配，不能混进 handTemplates（36x40）。
+    private let jokerTemplates: [String: [Float]]
     /// 诊断：最近一次 match() 扫到的全局最高分（无论是否过阈值）
     private(set) var lastBestScore: Float = 0
     /// v31：上一帧三家出牌区灰度（0...1），用于帧间差异边沿触发
@@ -33,6 +36,7 @@ final class CardRecognizer {
     init() {
         handTemplates = Self.load("hand_templates")
         playedTemplates = Self.load("played_templates")
+        jokerTemplates = Self.load("joker_templates")
     }
 
     private static func load(_ name: String) -> [String: [Float]] {
@@ -71,9 +75,19 @@ final class CardRecognizer {
         // v32：模板从旧视频的大字角标抠取（36x44 区域缩放到 24x24），
         // 滑窗尺寸必须匹配 36x40，否则只认出 12 张（漏掉全部 5/2/9/3）。
         // 32x36 是 v29 小角标模板的尺寸，套在大字角标上会大面积漏认。
-        return match(image: image, roi: roi, templates: handTemplates,
-                     size: CGSize(width: 36, height: 40), threshold: 0.80,
-                     minDX: 26, minDY: 40).map { $0.rank }
+        var hits = match(image: image, roi: roi, templates: handTemplates,
+                         size: CGSize(width: 36, height: 40), threshold: 0.80,
+                         minDX: 26, minDY: 40)
+        // v37：大小王单独匹配。竖排 JOKER 14x50 窗口，阈值 0.85。
+        // 离线验证（3 张实机截图）：图2 大王0.977/小王0.982，图3 找回 v36 漏掉的大王0.955。
+        if !jokerTemplates.isEmpty {
+            let jokerHits = match(image: image, roi: roi, templates: jokerTemplates,
+                                  size: CGSize(width: 14, height: 50), threshold: 0.85,
+                                  minDX: 20, minDY: 36)
+            hits.append(contentsOf: jokerHits)
+        }
+        // 按 x 排序，保持从左到右的手牌顺序
+        return hits.sorted { $0.centerX < $1.centerX }.map { $0.rank }
     }
 
     /// v31：计算三家出牌区相对上一帧的变化像素比例。
