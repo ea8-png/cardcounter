@@ -7,6 +7,10 @@ final class GameState: ObservableObject {
     /// v28：最近一次从画面识别到的我方手牌（多重集）。准备/结算界面为空。
     /// 剩余牌用它计算——自己出牌后手牌变少，剩余自动正确减少，不必猜"我方出牌区"。
     @Published var currentHand: [String] = []
+    /// v30：手牌锁定。开局识别到可信手牌后锁死，之后每帧识别只用于对局门控，
+    /// 不再改动 currentHand —— 避免边缘头像偶发命中导致手牌抖动误认。
+    /// 只有点"新局/刷新"（newGame）才解锁重认。
+    @Published var handLocked = false
     /// v28：对局门控。只有识别到足够手牌才算"对局进行中"，
     /// 准备/结算画面（没有手牌）识别出的任何"出牌"都是背景纹理误报，一律不记。
     @Published var isInRound = false
@@ -52,11 +56,14 @@ final class GameState: ObservableObject {
     private let minHandForRound = 6
     /// v28：连续多少帧看不到手牌才退出对局。防止单帧识别抖动导致进出对局反复清空状态。
     private let exitRoundAfterFrames = 8
+    /// v30：开局连续多少帧看到足够手牌才锁定。3 帧即可，太久会错过开局出牌。
+    private let lockHandAfterFrames = 3
     private var lowHandFrames = 0
 
     func newGame() {
         initialHand = []
         currentHand = []
+        handLocked = false
         isInRound = false
         plays = [.left: [], .selfPlayer: [], .right: []]
         remaining = fullDeck()
@@ -72,6 +79,7 @@ final class GameState: ObservableObject {
     func setInitialHand(_ ranks: [String]) {
         initialHand = ranks
         currentHand = ranks
+        handLocked = true
         isInRound = ranks.count >= minHandForRound
         recalculate()
     }
@@ -80,31 +88,51 @@ final class GameState: ObservableObject {
     /// 关键：手牌消失 = 自己出牌，剩余牌自动减少，不再依赖"我方出牌区"模板识别。
     /// 手牌太少（准备/结算界面）就退出对局状态，停止记出牌。
     func updateCurrentHand(_ ranks: [String]) {
-        currentHand = ranks
         let hasHand = ranks.count >= minHandForRound
-        if hasHand {
-            lowHandFrames = 0
-            if !isInRound {
-                // 连续看到足够手牌才进入对局，避免结算界面一两帧误命中就开门
-                isInRound = true
-                pendingSignature = [:]
-                pendingFrames = [:]
-                cooldownUntil = [:]
+
+        // v30 核心：手牌只在开局锁定一次。
+        // 锁定后每帧识别仍继续（用于对局门控：结算界面手牌消失要退出对局、停止记牌），
+        // 但绝不再改动 currentHand —— 边缘头像偶发命中导致的多认一张，不会再让剩余牌抖动。
+        // 自己出的牌不再靠"手牌变少"扣减，而是和 cardRecorder 一样隐含在开局扣手里。
+        if handLocked {
+            if !hasHand {
+                lowHandFrames += 1
+                if lowHandFrames >= exitRoundAfterFrames {
+                    isInRound = false
+                    lowHandFrames = 0
+                    pendingSignature = [:]
+                    pendingFrames = [:]
+                    cooldownUntil = [:]
+                }
+            } else {
+                lowHandFrames = 0
+                if !isInRound {
+                    isInRound = true
+                    pendingSignature = [:]
+                    pendingFrames = [:]
+                    cooldownUntil = [:]
+                }
             }
-            // 首帧没抓到手牌时，用后来抓到的第一手可信手牌补做初始手牌
-            if initialHand.isEmpty { initialHand = ranks }
-        } else if isInRound {
-            // 连续多帧看不到手牌才退出对局：单帧识别抖动不清空状态、不漏记
+            return
+        }
+
+        // 未锁定：等连续 N 帧都看到足够手牌才锁定，避免结算界面一两帧误命中就锁死错误手牌
+        if hasHand {
             lowHandFrames += 1
-            if lowHandFrames >= exitRoundAfterFrames {
-                isInRound = false
+            if lowHandFrames >= lockHandAfterFrames {
+                currentHand = ranks
+                initialHand = ranks
+                handLocked = true
+                isInRound = true
                 lowHandFrames = 0
                 pendingSignature = [:]
                 pendingFrames = [:]
                 cooldownUntil = [:]
+                recalculate()
             }
+        } else {
+            lowHandFrames = 0
         }
-        recalculate()
     }
 
     /// v28 牌型校验：一手合法牌必须满足
