@@ -147,6 +147,38 @@ final class GameState: ObservableObject {
         return perRank.values.allSatisfy { $0 <= deckLimitPerRank }
     }
 
+    /// v31 边沿触发记账：出牌区帧间差异从 0 跳变时调用。
+    /// 与 ingest 的区别——不需要"3 帧确认 + 4 秒冷却"，因为差分本身已经是边沿：
+    /// 静止期差异精确为 0，只有画面真变了才触发一次。仍保留去重、牌型校验、硬上限兜底。
+    func ingestEdge(seat: Seat, ranks: [String], confidence: Float = 0, time: TimeInterval) {
+        guard isInRound else { return }
+        let unique = Array(Set(ranks))
+        let sig = unique.sorted()
+        guard !sig.isEmpty else { return }
+        guard isPlausiblePlay(unique) else { return }
+        // 同一手牌停留期间画面静止、不产生差分，自然不会重复触发；
+        // 这里再挡一次同签名，防止动画抖动导致的连击。
+        guard sig != currentSignature[seat] else { return }
+
+        var recorded = 0
+        for r in unique {
+            let already = plays[seat, default: []].reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
+            guard already < maxPerRankPerSeat else { continue }
+            plays[seat, default: []].append(
+                PlayEvent(time: time, rank: r, confidence: confidence, seat: seat)
+            )
+            recorded += 1
+        }
+        if recorded > 0 {
+            currentSignature[seat] = sig
+            pendingSignature[seat] = nil
+            pendingFrames[seat] = 0
+            cooldownUntil[seat] = time + 1.5   // 短冷却：只防动画期间连跳，不再靠它防重复
+            lastUpdate = Date()
+            recalculate()
+        }
+    }
+
     /// 手动扣掉一张牌（识别错误时的兜底）
     func manualRemove(_ rank: String, seat: Seat = .selfPlayer) {
         plays[seat, default: []].append(
