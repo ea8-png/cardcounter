@@ -27,13 +27,9 @@ final class GameState: ObservableObject {
     }
     var totalCards: Int { 54 * deckCount }
 
-    /// 按副数生成整副牌
+    /// 按副数生成整副牌（统一走 Deck.full，避免又出现单副初始化）
     private func fullDeck() -> [String: Int] {
-        var d = [String: Int]()
-        for r in Deck.ranks { d[r] = 4 * deckCount }
-        d["BJ"] = deckCount   // 大王
-        d["SJ"] = deckCount   // 小王
-        return d
+        return Deck.full(decks: deckCount)
     }
 
     /// 每个座位当前画面上的牌（签名），用于避免同一手牌停留时重复计数
@@ -48,8 +44,9 @@ final class GameState: ObservableObject {
     /// 2 副牌每个点数总共 8 张；同一座位同一点数绝不可能超过这个数。
     /// 超出的全部是重复计数（画面停留/识别抖动），直接丢弃。
     private let maxPerRankPerSeat = 8
-    /// 斗地主一手牌里同一点数最多 4 张（炸弹）；识别出一手出现 5 张同点数必是误匹配。
-    private let maxSameRankInOneHand = 4
+    /// 两副牌玩法：同一点数全场共 8 张，一口气出 8 张同点数（两炸）是合法的，
+    /// 只有超过 8 才必是误匹配。（旧值 4 是按单副牌写的，会导致合法两炸被整手丢弃）
+    private let maxSameRankInOneHand = 8
     /// v28 牌型校验：两副牌一局中，同一座位单一点数最多 8 张（= 全副牌该点数张数）
     private let deckLimitPerRank = 8
     /// v28：手牌数达到这个门槛才算"对局中"（两帮开局 20+ 张，低于 6 必是准备/结算）
