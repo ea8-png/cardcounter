@@ -45,11 +45,13 @@ struct PlayEvent: Codable, Hashable {
 
 enum Deck {
     static let ranks = ["3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A", "2"]
-    static func full() -> [String: Int] {
+    /// 固定两副牌：每点数 8 张、大小王各 2 张，共 108 张。
+    /// 启动时 @Published var remaining 的初值直接读这里，绝不能再按单副 4 张初始化。
+    static func full(decks: Int = 2) -> [String: Int] {
         var d = [String: Int]()
-        for r in ranks { d[r] = 4 }
-        d["BJ"] = 1  // 大王
-        d["SJ"] = 1  // 小王
+        for r in ranks { d[r] = 4 * decks }
+        d["BJ"] = decks  // 大王
+        d["SJ"] = decks  // 小王
         return d
     }
 }
