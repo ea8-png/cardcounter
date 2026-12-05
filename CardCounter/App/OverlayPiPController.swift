@@ -157,9 +157,10 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         let cellW: CGFloat = 18
         let x0: CGFloat = 18
         let labelY: CGFloat = 2
+        // v46：三家的牌都从出牌区认（手牌锁死后不再参与）。第二行的标签原先写"上"，
+        // 实际绑的是 selfPlayer（我方），容易看成"上家"——直接写成"我"。
         let rowY: [CGFloat] = [11, 23, 35, 47]
-        // 只有三家要单字标签「上/左/右」；全局行（第一行）不写标签，用颜色区分
-        let rowNames = ["", "上", "左", "右"]
+        let rowNames = ["", "我", "左", "右"]
         let rowSeats: [Seat?] = [nil, .selfPlayer, .left, .right]
         let center = NSMutableParagraphStyle()
         center.alignment = .center
