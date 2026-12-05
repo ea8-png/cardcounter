@@ -51,7 +51,9 @@ final class GameState: ObservableObject {
     /// 各座位当前连续空帧数
     private var emptyFrames: [Seat: Int] = [:]
     private let confirmFrames = 3
-    private let cooldown: TimeInterval = 4.0
+    /// v52：4.0 秒太长了 —— 一手牌在桌上停留也就 3 秒左右，冷却期一过下一手已经开始，
+    /// 结果整手被吞掉。防重复已经由 currentSignature 负责，冷却只用于压住动画抖动。
+    private let cooldown: TimeInterval = 1.0
     /// 2 副牌每个点数总共 8 张；同一座位同一点数绝不可能超过这个数。
     /// 超出的全部是重复计数（画面停留/识别抖动），直接丢弃。
     private let maxPerRankPerSeat = 8
@@ -105,7 +107,13 @@ final class GameState: ObservableObject {
     /// v28：每帧更新识别到的当前手牌。
     /// 关键：手牌消失 = 自己出牌，剩余牌自动减少，不再依赖"我方出牌区"模板识别。
     /// 手牌太少（准备/结算界面）就退出对局状态，停止记出牌。
-    func updateCurrentHand(_ raw: [String]) {
+    /// v52：stable = 手牌已经连续若干次识别结果完全一致（发牌结束）。
+    ///
+    /// 旧版只要某帧认出 ≥12 张就锁，而发牌是分批发下来的：
+    /// 实测锁在一手 16 张上，后面才发到的 9/8/6/3/5/2/王 就不在 initialHand 里，
+    /// 剩余数对这些点数永远停在 8 —— 用户看到的就是"这些点数根本认不出来"。
+    /// 现在必须等张数稳定下来再锁。
+    func updateCurrentHand(_ raw: [String], stable: Bool = true) {
         let ranks = Deck.norm(raw)
         let canLock = ranks.count >= minHandToLock
 
@@ -133,26 +141,31 @@ final class GameState: ObservableObject {
             } else {
                 emptyHandFrames = 0
                 if !isInRound {
-                    isInRound = true
+                    // v52：上一局打完（手牌清空已退出对局），现在又看到一手牌 = 新一局开牌。
+                    // 必须解锁重认 —— 旧代码只有手动点"新局"才 handLocked = false，
+                    // 于是从第二局开始 initialHand 一直是上一局的手牌，
+                    // "剩余"整局都建立在别人的手牌上，用户看到的就是某些点数永远不减。
+                    handLocked = false
+                    initialHand = []
+                    currentHand = ranks
+                    plays = [.partner: [], .left: [], .selfPlayer: [], .right: []]
+                    currentSignature = [:]
                     pendingSignature = [:]
                     pendingFrames = [:]
                     emptyFrames = [:]
                     cooldownUntil = [:]
+                    lowHandFrames = 0
+                    isInRound = true
+                    recalculate()
+                    return
                 }
-                // v48：这里**不再**把手牌差额记成我方出牌。
-                //
-                // 旧版把手牌"变少"换算成 plays[.selfPlayer]，而 recalculate() 又用
-                // initialHand 扣了一遍我方开局手牌 —— 同一张牌扣两次。
-                // 实测后果：我方出 23 张后，四张 J 全在手上、左右各出 1 张 J，
-                // 剩余 J 应该是 8-4-1-1=2，实际被扣到 0（用户截图）。
-                // 我方开局手牌已经由 initialHand 一次性扣掉，之后我方出什么都不会
-                // 改变"剩余 = 整副 - 我的手牌 - 别人出的"，所以这里什么都不用做。
             }
             return
         }
 
-        // 未锁定：等连续 N 帧都看到足够手牌才锁定，避免结算界面一两帧误命中就锁死错误手牌
-        if canLock {
+        // 未锁定：等手牌张数稳定下来（连续几次识别结果一致）才锁定，
+        // 避免发牌动画中途锁一手残牌，也避免结算界面一两帧误命中就锁死
+        if canLock && stable {
             lowHandFrames += 1
             if lowHandFrames >= lockHandAfterFrames {
                 currentHand = ranks
@@ -169,6 +182,18 @@ final class GameState: ObservableObject {
         } else {
             lowHandFrames = 0
         }
+    }
+
+    /// v52：多重集包含 —— a 里含 b 的每一种点数、且张数只多不少。
+    /// 用来判断"同一手牌这次认到的张数比上次多"（叠牌第二张刚露出来）。
+    private func isSuperset(_ a: [String], _ b: [String]) -> Bool {
+        guard !b.isEmpty else { return false }
+        var need: [String: Int] = [:]
+        for r in b { need[r, default: 0] += 1 }
+        for r in a {
+            if let v = need[r], v > 0 { need[r] = v - 1 }
+        }
+        return need.values.allSatisfy { $0 == 0 }
     }
 
     /// v28 牌型校验：一手合法牌必须满足
@@ -279,34 +304,47 @@ final class GameState: ObservableObject {
                 pendingFrames[seat] = 0
                 continue
             }
-            // 冷却期内：只跟踪签名，不记牌（出牌画面会停留多帧）
-            guard time >= (cooldownUntil[seat] ?? 0) else { continue }
+            // v52：把"这一手已经记到哪"同时看 pending 和 currentSignature。
+            // 叠牌时第二张时中时不中，签名会在 [2] / [2,2] 之间抖：
+            // 旧逻辑要求连续 3 帧完全一致，抖一次就永远确认不了，整手丢掉
+            // （用户报的"出 2 张只记 1 张、三张五张全不记"就是这么来的）。
+            // 现在只要新签名包含旧签名（同点数只多不少），就当成同一手又露出来一张，直接记。
+            let base = pendingSignature[seat] ?? currentSignature[seat]
+            let growing = base.map { isSuperset(sig, $0) } ?? false
+            // 冷却期内：只跟踪签名，不记牌（出牌画面会停留多帧）；但"张数变多"必须放行，
+            // 否则第二张在冷却期里露出来就永久丢了。
+            guard time >= (cooldownUntil[seat] ?? 0) || growing else { continue }
             // 已是当前记录过的签名：不再记
             guard sig != currentSignature[seat] else { continue }
 
             if sig == pendingSignature[seat] {
                 pendingFrames[seat, default: 0] += 1
-                if pendingFrames[seat]! >= confirmFrames {
-                    // 硬上限：每座位每点数最多 8 张（2 副牌的全部）。
-                    // 出牌画面停留时签名抖动会反复触发记账，没有上限就会记出 40 张这种荒谬值。
-                    var recorded = 0
-                    for r in sig {
-                        let already = plays[seat, default: []].reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
-                        guard already < maxPerRankPerSeat else { continue }
-                        plays[seat, default: []].append(
-                            PlayEvent(time: time, rank: r,
-                                      confidence: confidence[seat] ?? 0, seat: seat)
-                        )
-                        recorded += 1
-                    }
-                    currentSignature[seat] = recorded > 0 ? sig : []
-                    pendingSignature[seat] = nil
-                    pendingFrames[seat] = 0
-                    cooldownUntil[seat] = time + cooldown
-                }
+            } else if growing, pendingSignature[seat] != nil || currentSignature[seat] != nil {
+                // 张数变多：这一手还没记全，直接算作确认
+                pendingSignature[seat] = sig
+                pendingFrames[seat] = confirmFrames
             } else {
                 pendingSignature[seat] = sig
                 pendingFrames[seat] = 1
+            }
+            if (pendingFrames[seat] ?? 0) >= confirmFrames {
+                let sig = pendingSignature[seat] ?? sig
+                // 硬上限：每座位每点数最多 8 张（2 副牌的全部）。
+                // 出牌画面停留时签名抖动会反复触发记账，没有上限就会记出 40 张这种荒谬值。
+                var recorded = 0
+                for r in sig {
+                    let already = plays[seat, default: []].reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
+                    guard already < maxPerRankPerSeat else { continue }
+                    plays[seat, default: []].append(
+                        PlayEvent(time: time, rank: r,
+                                  confidence: confidence[seat] ?? 0, seat: seat)
+                    )
+                    recorded += 1
+                }
+                currentSignature[seat] = recorded > 0 ? sig : []
+                pendingSignature[seat] = nil
+                pendingFrames[seat] = 0
+                cooldownUntil[seat] = time + cooldown
             }
         }
         lastUpdate = Date()
