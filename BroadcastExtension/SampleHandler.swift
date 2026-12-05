@@ -10,7 +10,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var lastSent: TimeInterval = 0
     private let minInterval: TimeInterval = 0.5   // 每 0.5 秒送一帧，记牌足够
-    private let scale: CGFloat = 0.75             // 1334x750 -> 1000x562
+    /// v45：改成 1.0（不再降采样）。出牌区的王只有 ~10x36 的竖排 JOKER，
+    /// 降到 0.75（1001 宽）后字宽只剩 7px、分数掉到 0.89 认不出来；
+    /// 模板匹配的网格是固定的，帧变大只是 JPEG 编码略贵，识别开销不变。
+    private let scale: CGFloat = 1.0              // 1334x750 原样
 
     override func broadcastStarted(withSetupInfo setupInfo: [String : NSObject]?) {
         lastSent = 0
