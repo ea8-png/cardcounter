@@ -165,8 +165,16 @@ final class FrameReceiver: ObservableObject {
 
     /// 只读最新一帧：中间积压的帧直接跳过（上一帧过期就没意义，还会让结果滞后几秒）
     private func processLatestFrame() {
-        guard let path = Config.latestFrameURL?.path,
-              let raw = UIImage(contentsOfFile: path) else { return }
+        guard let url = Config.latestFrameURL, let raw = UIImage(contentsOfFile: url.path) else { return }
+        // v49 诊断：帧的"年龄"。录屏扩展停写、或主 App 读到的其实是上一次残留的文件时，
+        // 悬浮窗上这个数会一直涨 —— 一眼就能分清"帧是新的但内容不对"和"帧根本不更新"。
+        var ageStr = "?"
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let md = attrs[.modificationDate] as? Date {
+            ageStr = String(format: "%.1f", max(0, Date().timeIntervalSince(md)))
+        }
+        // v49 诊断：录屏原始帧尺寸（自动旋转前）。竖帧/旋转方向判断出错时会和后面那个不一样。
+        let rawDims = "\(raw.cgImage?.width ?? 0)x\(raw.cgImage?.height ?? 0)"
         let image = autoOrient(raw)
         frameIndex += 1
         let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
@@ -184,7 +192,9 @@ final class FrameReceiver: ObservableObject {
         if needHand {
             let h = recognizer.recognizeHand(in: image)
             handCache = h
-            handStable = h.count >= 6
+            // v49：12 张以上才算"稳"。发牌动画途中认出 6~10 张也算稳的话，
+            // 之后画面不再变（手牌已经摆好但和缓存的旧结果一样）就再也不会重认了。
+            handStable = h.count >= 12
         }
         let handBest = recognizer.lastHandBest
         let hand = handCache
@@ -199,7 +209,10 @@ final class FrameReceiver: ObservableObject {
         }
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
-        let dbg = "v48 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
+        // v49：raw 尺寸 / 帧龄 / 尺度一起打出来 —— 下次再出错，一张截图就能定位是哪一环
+        let dbg = "v49 \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
+            + " \(ageStr)s 手\(hand.count) 分\(String(format: "%.2f", handBest))"
+            + " 出\(playTotal) x\(String(format: "%.2f", recognizer.lastHandScale))"
 
         // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
         let isBest = handBest > bestScoreInternal
@@ -217,6 +230,14 @@ final class FrameReceiver: ObservableObject {
             self.handCountNow = hand.count
             self.handBestScore = handBest
             self.state.dbg = dbg
+            // v49 诊断：认不出手牌时，把"扩展真正送来的手牌区"缩成一条 288x22 的条画进悬浮窗。
+            // 如果条上是牌（白块），说明帧没问题、是匹配参数不对；条上全是桌面纹理，
+            // 说明录屏根本没把这块画面送过来（或画面整体偏移/缩放）。
+            if hand.count < 12 {
+                self.state.handStrip = Self.strip(image, roi: self.recognizer.lastHandROI)
+            } else {
+                self.state.handStrip = nil
+            }
             if isBest {
                 self.bestScoreEver = bestNow
                 self.bestFrameDims = dims
@@ -240,5 +261,22 @@ final class FrameReceiver: ObservableObject {
         bestFrameDims = ""
         inRound = false
         handCountNow = 0
+        state.handStrip = nil
+    }
+
+    /// 把手牌区裁下来缩成一条，供悬浮窗显示（诊断"录屏到底送来了什么"）
+    static func strip(_ image: UIImage, roi: CGRect) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let W = CGFloat(cg.width), H = CGFloat(cg.height)
+        let px = CGRect(x: roi.minX * W, y: roi.minY * H,
+                        width: roi.width * W, height: roi.height * H)
+        guard px.width > 8, px.height > 8, let crop = cg.cropping(to: px) else { return nil }
+        let size = CGSize(width: 288, height: 22)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
+            UIImage(cgImage: crop).draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 }
