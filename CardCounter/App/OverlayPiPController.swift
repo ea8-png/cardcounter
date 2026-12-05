@@ -157,11 +157,11 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         let cellW: CGFloat = 18
         let x0: CGFloat = 18
         let labelY: CGFloat = 2
-        // v46：三家的牌都从出牌区认（手牌锁死后不再参与）。第二行的标签原先写"上"，
-        // 实际绑的是 selfPlayer（我方），容易看成"上家"——直接写成"我"。
+        // v47：四人两帮。第二行"上"= 对家（正上方那家），这正是用户要盯的一栏。
+        // 我方不显示（不识别我方出牌，剩余里已按开局手牌扣过）。
         let rowY: [CGFloat] = [11, 23, 35, 47]
-        let rowNames = ["", "我", "左", "右"]
-        let rowSeats: [Seat?] = [nil, .selfPlayer, .left, .right]
+        let rowNames = ["", "上", "左", "右"]
+        let rowSeats: [Seat?] = [nil, .partner, .left, .right]
         let center = NSMutableParagraphStyle()
         center.alignment = .center
         // 关键修复（黑屏真凶）：UIGraphicsImageRenderer 默认按主屏幕倍率（2x/3x）输出，
