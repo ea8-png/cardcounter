@@ -303,10 +303,9 @@ final class GameState: ObservableObject {
 
     /// 剩余 = 整副牌 - 开局手牌 - 三家出过的牌
     ///
-    /// v46：基准从 currentHand 换成 initialHand。手牌锁死后不再更新，
-    /// currentHand 本来也不会变，但用 initialHand 语义更清楚：
-    /// "我开局那 20 张"是固定的，我方之后出了什么，由出牌区记进 plays[.selfPlayer]。
-    /// 这样既不依赖手牌识别，也不会出现"手牌扣一次 + 出牌区再扣一次"的双扣。
+    /// v48：剩余 = 整副 - 我的开局手牌（initialHand） - 上/左/右三家出的牌。
+    /// 我方出牌不进 plays —— initialHand 本身就已经是"我还没出的牌"，
+    /// 再记一遍就是双扣（v47 里 J 剩 4+2 张却显示 0 就是这么来的）。
     func recalculate() {
         var seen = fullDeck()
         func consume(_ r: String) {
