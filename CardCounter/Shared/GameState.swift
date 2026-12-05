@@ -54,18 +54,6 @@ final class GameState: ObservableObject {
     /// 两副牌玩法：同一点数全场共 8 张，一口气出 8 张同点数（两炸）是合法的，
     /// 只有超过 8 才必是误匹配。（旧值 4 是按单副牌写的，会导致合法两炸被整手丢弃）
     private let maxSameRankInOneHand = 8
-    /// 手牌差额 = 我刚出的牌。要求新牌确实更少、且"多认出来"的不超过 1 张
-    /// （单帧抖动漏认/误认一张时仍然放行，避免手牌永远卡在旧值）。
-    private func handDiff(from old: [String], to new: [String]) -> [String]? {
-        guard !new.isEmpty, new.count < old.count, old.count - new.count <= 20 else { return nil }
-        var pool: [String: Int] = [:]
-        for r in old { pool[r, default: 0] += 1 }
-        for r in new {
-            if let n = pool[r], n > 0 { pool[r] = n - 1 } else { return nil }
-        }
-        return pool.flatMap { Array(repeating: $0.key, count: $0.value) }
-    }
-
     /// v28 牌型校验：两副牌一局中，同一座位单一点数最多 8 张（= 全副牌该点数张数）
     private let deckLimitPerRank = 8
     /// v28：手牌数达到这个门槛才算"对局中"（两帮开局 20+ 张，低于 6 必是准备/结算）
@@ -140,22 +128,14 @@ final class GameState: ObservableObject {
                     emptyFrames = [:]
                     cooldownUntil = [:]
                 }
-                // 我方出的牌：不靠出牌区（用户要求），用手牌差额补。
-                // FrameReceiver 只在手牌区真的变了才认一次，这一眼顺便算差额，不额外增加识别。
-                if ranks.count < currentHand.count,
-                   let played = handDiff(from: currentHand, to: ranks) {
-                    for r in played {
-                        let already = plays[.selfPlayer, default: []]
-                            .reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
-                        guard already < maxPerRankPerSeat else { continue }
-                        plays[.selfPlayer, default: []].append(
-                            PlayEvent(time: Date().timeIntervalSince1970, rank: r,
-                                      confidence: 0, seat: .selfPlayer))
-                    }
-                    currentHand = ranks      // 只当"上一手"基线用，剩余计算走 initialHand
-                    lastUpdate = Date()
-                    recalculate()
-                }
+                // v48：这里**不再**把手牌差额记成我方出牌。
+                //
+                // 旧版把手牌"变少"换算成 plays[.selfPlayer]，而 recalculate() 又用
+                // initialHand 扣了一遍我方开局手牌 —— 同一张牌扣两次。
+                // 实测后果：我方出 23 张后，四张 J 全在手上、左右各出 1 张 J，
+                // 剩余 J 应该是 8-4-1-1=2，实际被扣到 0（用户截图）。
+                // 我方开局手牌已经由 initialHand 一次性扣掉，之后我方出什么都不会
+                // 改变"剩余 = 整副 - 我的手牌 - 别人出的"，所以这里什么都不用做。
             }
             return
         }
@@ -225,8 +205,17 @@ final class GameState: ObservableObject {
     }
 
     /// 手动扣掉一张牌（识别错误时的兜底）。
-    /// v46：三家都记在 plays 里（我方也一样，因为手牌锁死后不再变动）。
+    /// v48：我方不进 plays（会和 initialHand 双扣），直接改开局手牌。
     func manualRemove(_ rank: String, seat: Seat = .selfPlayer) {
+        if seat == .selfPlayer {
+            if let i = initialHand.firstIndex(of: rank) {
+                initialHand.remove(at: i)
+            } else if let i = currentHand.firstIndex(of: rank) {
+                currentHand.remove(at: i)
+            }
+            recalculate()
+            return
+        }
         plays[seat, default: []].append(
             PlayEvent(time: Date().timeIntervalSince1970, rank: rank, confidence: 1, seat: seat)
         )
@@ -324,7 +313,9 @@ final class GameState: ObservableObject {
             if seen[r, default: 0] > 0 { seen[r, default: 0] -= 1 }
         }
         for r in (initialHand.isEmpty ? currentHand : initialHand) { consume(r) }
-        for seat in Seat.allCases {
+        // 我方不出现在 plays 里：initialHand 就是"我还没出的全部牌"。
+        // 再把 selfPlayer 的 plays 扣一遍就是双扣（v46~v47 剩余数偏少的根因）。
+        for seat in Seat.allCases where seat != .selfPlayer {
             for e in plays[seat] ?? [] { consume(e.rank) }
         }
         remaining = seen
