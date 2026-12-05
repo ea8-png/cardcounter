@@ -154,8 +154,9 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         // v49：认不出手牌时再多 26px，画一条"录屏帧里的手牌区"缩略条
         let hasStrip = state.handStrip != nil
         let size = CGSize(width: 300, height: hasStrip ? 96 : 70)
-        // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3，最后大小王
-        let displayRanks = ["2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "BJ", "SJ"]
+        // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3；
+        // v50：王合成一列（4 张）放在最左边（用户要求："王 4 张一列，放到 2 的左边"）
+        let displayRanks = [Deck.joker, "2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3"]
         let cellW: CGFloat = 18
         let x0: CGFloat = 18
         let labelY: CGFloat = 2
@@ -178,7 +179,7 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
             // 标题行已去掉（用户要求），只留牌面表格
             // 点数表头（横排对齐）
             for (i, r) in displayRanks.enumerated() {
-                let label = r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
+                let label = r
                 (label as NSString).draw(in: CGRect(x: x0 + CGFloat(i) * cellW, y: labelY, width: cellW, height: 10),
                     withAttributes: [.font: UIFont.systemFont(ofSize: 7.5),
                                      .foregroundColor: UIColor.lightGray, .paragraphStyle: center])
