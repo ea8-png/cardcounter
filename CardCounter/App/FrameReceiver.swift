@@ -193,7 +193,7 @@ final class FrameReceiver: ObservableObject {
         }
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
-        let dbg = "v44 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
+        let dbg = "v45 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
 
         // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
         let isBest = handBest > bestScoreInternal
