@@ -36,8 +36,16 @@ final class FrameReceiver: ObservableObject {
     private var observerTokens: [Any] = []
     /// 观察者指针（CFNotificationCenter 按这个指针注销）
     private var observerPtr: UnsafeMutableRawPointer?
-    /// 广播扩展的竖屏 buffer 里横屏内容被旋转 90°：探测出的正确方向（nil = 未定，true = 顺时针）
+    /// 广播扩展的竖屏 buffer 里横屏内容被旋转 90°：判定出的正确方向（nil = 未定，true = 顺时针）
     private var fixedOrientation: Bool?
+    /// v51：连续多少帧"这个方向根本认不出手牌"（锁错方向时靠它自愈）
+    private var orientFailStreak = 0
+    /// v51：上一帧是不是竖帧
+    private var lastFrameWasPortrait = false
+    /// v51：这一帧的方向没判出来（两个方向的手牌区都没有白牌）→ 跳过识别
+    private var orientationUndecided = false
+    /// 诊断：方向标签（"R+" 顺时针 / "R-" 逆时针 / "R?" 未定）
+    private var orientationTag: String { fixedOrientation.map { $0 ? "R+" : "R-" } ?? "R?" }
     private let queue = DispatchQueue(label: "counter.recognize", qos: .userInitiated)
 
     /// 单帧在飞标志 + 待办标志（只在主线程读写）
@@ -103,24 +111,56 @@ final class FrameReceiver: ObservableObject {
     }
 
     /// 方向自适应：竖帧 = 横屏内容被旋转 90° 装进了竖屏 buffer。
+    ///
+    /// v51 重写。旧版是「两个方向各跑一遍手牌识别，哪边分数高就用哪边，>0.5 就锁定」，
+    /// 这里踩了一个致命坑：
+    ///  · 0.55 这种脏分数两个方向都能拿到（桌面纹理、结算界面），于是可能锁错；
+    ///  · 锁错之后永久 180° 反着认 —— 手牌 0 张、出牌 0 张、剩全是整副，
+    ///    正是诊断行 `750x1334>1334x750 手0 分0.55 出0` 的样子；
+    ///  · 未定时每帧还要多跑两遍手牌识别，CPU 直接翻三倍。
+    /// 现在改成先算「手牌区白卡比例」：正确方向 0.57、反着的 0.07（同一张截图实测），
+    /// 只认真正有牌的那一边；两边都没有牌就这一帧不判（也不识别，免得脏结果进状态）。
     private func autoOrient(_ image: UIImage) -> UIImage {
+        orientationUndecided = false
         guard let cg = image.cgImage else { return image }
         if cg.width >= cg.height {
             fixedOrientation = nil      // 横屏帧，无需处理
+            orientFailStreak = 0
+            lastFrameWasPortrait = false
             return image
+        }
+        lastFrameWasPortrait = true
+        // 已经判定过：只转需要的那一个方向（两个都转要多拷贝 4MB）
+        if let dir = fixedOrientation {
+            return UIImage(cgImage: rotatedCG(cg, clockwise: dir))
         }
         let cw = rotatedCG(cg, clockwise: true)
         let ccw = rotatedCG(cg, clockwise: false)
-        if fixedOrientation == nil {
-            _ = recognizer.recognizeHand(in: UIImage(cgImage: cw))
-            let sCW = recognizer.lastBestScore
-            _ = recognizer.recognizeHand(in: UIImage(cgImage: ccw))
-            let sCCW = recognizer.lastBestScore
-            if max(sCW, sCCW) > 0.5 {
-                fixedOrientation = sCW >= sCCW
-            }
+        let a = recognizer.handWhiteRatio(cw)
+        let b = recognizer.handWhiteRatio(ccw)
+        if max(a, b) > 0.22 {
+            fixedOrientation = a >= b
+            orientFailStreak = 0
+            return UIImage(cgImage: (a >= b) ? cw : ccw)
         }
-        return UIImage(cgImage: (fixedOrientation ?? true) ? cw : ccw)
+        // 两边都看不到手牌（发牌前 / 结算画面）：这一帧先不认，等有牌了再判
+        orientationUndecided = true
+        return UIImage(cgImage: cw)
+    }
+
+    /// v51：锁错方向的自愈。竖帧下连续若干帧的最高分都低于"任何一张牌该有的分数"，
+    /// 说明方向反了（或采集链路变了），清掉判定重新看一眼。
+    private func noteOrientationHealth(handBest: Float, handCount: Int) {
+        guard lastFrameWasPortrait else { orientFailStreak = 0; return }
+        if handCount >= 6 || handBest >= 0.62 {
+            orientFailStreak = 0
+            return
+        }
+        orientFailStreak += 1
+        if orientFailStreak >= 6 {
+            fixedOrientation = nil
+            orientFailStreak = 0
+        }
     }
 
     /// 真正旋转像素（宽高互换）
@@ -179,6 +219,18 @@ final class FrameReceiver: ObservableObject {
         frameIndex += 1
         let dims = "\(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0)"
 
+        // v51：竖帧但两个方向都看不到手牌 —— 这一帧不识别（脏结果会污染手牌缓存和方向判定）
+        if orientationUndecided {
+            let idx = frameIndex
+            let dbg = "v51 \(orientationTag) F\(idx) \(rawDims)>\(dims) \(ageStr)s 竖帧待判（看不到手牌）"
+            DispatchQueue.main.async {
+                self.framesReceived = idx
+                self.frameDims = dims
+                self.state.dbg = dbg
+            }
+            return
+        }
+
         // 1) 极轻量变化检测（v41：只在白卡区域上比，倒计时/头像动画不再触发）
         let changed = recognizer.sceneChanged(in: image)
 
@@ -198,6 +250,8 @@ final class FrameReceiver: ObservableObject {
         }
         let handBest = recognizer.lastHandBest
         let hand = handCache
+        // v51：方向锁错的自愈（竖帧连续认不出时清掉方向判定，下一帧重判）
+        noteOrientationHealth(handBest: handBest, handCount: hand.count)
         // 锁定前要 >=6 张才算开局；锁定后只要还剩牌就仍在局中（残局剩 1~2 张不能停记）
         let inRoundNow = lockedNow ? (hand.count >= 1) : (hand.count >= 6)
 
@@ -210,7 +264,7 @@ final class FrameReceiver: ObservableObject {
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
         // v49：raw 尺寸 / 帧龄 / 尺度一起打出来 —— 下次再出错，一张截图就能定位是哪一环
-        let dbg = "v50 \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
+        let dbg = "v51 \(orientationTag) \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
             + " \(ageStr)s 手\(hand.count) 分\(String(format: "%.2f", handBest))"
             + " 出\(playTotal) x\(String(format: "%.2f", recognizer.lastHandScale))"
 
@@ -262,6 +316,11 @@ final class FrameReceiver: ObservableObject {
         inRound = false
         handCountNow = 0
         state.handStrip = nil
+        // v51：方向判定也一起清掉（换局/重连后设备方向可能变了）
+        fixedOrientation = nil
+        orientFailStreak = 0
+        lastFrameWasPortrait = false
+        orientationUndecided = false
     }
 
     /// 把手牌区裁下来缩成一条，供悬浮窗显示（诊断"录屏到底送来了什么"）
