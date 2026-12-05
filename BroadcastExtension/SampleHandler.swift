@@ -1,5 +1,6 @@
 import ReplayKit
 import Foundation
+import UIKit
 import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
@@ -71,13 +72,17 @@ final class SampleHandler: RPBroadcastSampleHandler {
             guard let cg = ciContext.createCGImage(scaled, from: scaled.extent) else { return }
 
             guard let url = Config.latestFrameURL else { return }  // App Group 不可用时静默丢帧，不崩
-            guard let dest = CGImageDestinationCreateWithURL(
-                url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
-            let props: [CFString: Any] = [
-                kCGImageDestinationLossyCompressionQuality: 0.75
-            ]
-            CGImageDestinationAddImage(dest, cg, props as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else { return }
+            // v49 关键修复：必须原子写。
+            // 旧版用 CGImageDestinationCreateWithURL 直接往目标文件里写，而主 App 每 0.5 秒就在读同一个文件 ——
+            // 读到"写了一半的 JPEG"时 ImageIO 照样能解出一张图（尺寸没变，缺的部分填灰），
+            // 下半张（正是手牌区）变成一片灰 → 手牌一张都认不出、最高分只有 0.55 上下，
+            // 而且这种坏帧会一直重复出现。改成先写临时文件再原子改名，读到的永远是完整帧。
+            guard let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.75) else { return }
+            do {
+                try jpeg.write(to: url, options: .atomic)
+            } catch {
+                return
+            }
 
             // 通知主 App 来读帧（Darwin 通知不携带数据，只发信号）
             CFNotificationCenterPostNotification(
