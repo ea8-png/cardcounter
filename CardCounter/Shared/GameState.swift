@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// 全局记牌状态。按玩家分别记录出牌，剩余牌 = 整副牌 - 所有已见牌。
 /// 主线程使用（SwiftUI @ObservableObject）。
@@ -21,6 +22,9 @@ final class GameState: ObservableObject {
     /// v40：悬浮窗底部的诊断行（帧数/尺寸/手牌张数/分数/出牌命中数）。
     /// 出问题时用户截一张悬浮窗的图，就能立刻分辨是"没收到帧"还是"模板没匹配上"。
     @Published var dbg: String = ""
+    /// v49 诊断：录屏帧里的"手牌区"缩略条。认不出手牌时挂上去，
+    /// 让用户截一张悬浮窗就能看出"录屏到底有没有把手牌送过来"。
+    @Published var handStrip: UIImage?
     @Published var isRecording = false
     @Published var lastUpdate: Date?
     /// 牌副数：1 = 54 张（单副），2 = 108 张（两副牌玩法，每点数 8 张、双王各 2 张）
@@ -58,6 +62,9 @@ final class GameState: ObservableObject {
     private let deckLimitPerRank = 8
     /// v28：手牌数达到这个门槛才算"对局中"（两帮开局 20+ 张，低于 6 必是准备/结算）
     private let minHandForRound = 6
+    /// v49：锁定开局手牌的门槛。发牌动画途中只认出 6~10 张也会"凑够 6 张"，
+    /// 旧版就此锁死 → 整局剩余数全是错的。两帮开局固定 27 张，认到 12 张以上才可信。
+    private let minHandToLock = 12
     /// v28：连续多少帧看不到手牌才退出对局。防止单帧识别抖动导致进出对局反复清空状态。
     private let exitRoundAfterFrames = 8
     /// v30：开局连续多少帧看到足够手牌才锁定。3 帧即可，太久会错过开局出牌。
@@ -81,6 +88,7 @@ final class GameState: ObservableObject {
         lowHandFrames = 0
         emptyHandFrames = 0
         lastUpdate = nil
+        handStrip = nil
     }
 
     /// 开局时设置自己的手牌（从首帧识别得到，或手动校正）
@@ -96,7 +104,7 @@ final class GameState: ObservableObject {
     /// 关键：手牌消失 = 自己出牌，剩余牌自动减少，不再依赖"我方出牌区"模板识别。
     /// 手牌太少（准备/结算界面）就退出对局状态，停止记出牌。
     func updateCurrentHand(_ ranks: [String]) {
-        let hasHand = ranks.count >= minHandForRound
+        let canLock = ranks.count >= minHandToLock
 
         // v30 核心：手牌只在开局锁定一次。
         // 锁定后每帧识别仍继续（用于对局门控：结算界面手牌消失要退出对局、停止记牌），
@@ -141,7 +149,7 @@ final class GameState: ObservableObject {
         }
 
         // 未锁定：等连续 N 帧都看到足够手牌才锁定，避免结算界面一两帧误命中就锁死错误手牌
-        if hasHand {
+        if canLock {
             lowHandFrames += 1
             if lowHandFrames >= lockHandAfterFrames {
                 currentHand = ranks
