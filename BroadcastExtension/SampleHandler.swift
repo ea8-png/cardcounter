@@ -10,7 +10,10 @@ import UniformTypeIdentifiers
 final class SampleHandler: RPBroadcastSampleHandler {
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var lastSent: TimeInterval = 0
-    private let minInterval: TimeInterval = 0.5   // 每 0.5 秒送一帧，记牌足够
+    /// v53：0.5 -> 0.25 秒。出牌区识别已经降到 2ms 以内，瓶颈在"多久看到一帧"：
+    /// 一手牌在桌上通常停留 1~2 秒，0.5 秒一帧只剩 2~4 次机会，加上确认帧就漏了。
+    /// 4 帧/秒后同一手牌能拿到 4~8 次确认，快节奏也跟得上。
+    private let minInterval: TimeInterval = 0.25
     /// v45：改成 1.0（不再降采样）。出牌区的王只有 ~10x36 的竖排 JOKER，
     /// 降到 0.75（1001 宽）后字宽只剩 7px、分数掉到 0.89 认不出来；
     /// 模板匹配的网格是固定的，帧变大只是 JPEG 编码略贵，识别开销不变。
