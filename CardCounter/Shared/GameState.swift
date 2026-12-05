@@ -62,6 +62,8 @@ final class GameState: ObservableObject {
     private let exitRoundAfterFrames = 8
     /// v30：开局连续多少帧看到足够手牌才锁定。3 帧即可，太久会错过开局出牌。
     private let lockHandAfterFrames = 3
+    /// v46：锁定后判断"手牌是不是真的没了"（退出对局用），连续 3 次空才退
+    private var emptyHandFrames = 0
     private var lowHandFrames = 0
 
     func newGame() {
@@ -77,6 +79,7 @@ final class GameState: ObservableObject {
         emptyFrames = [:]
         cooldownUntil = [:]
         lowHandFrames = 0
+        emptyHandFrames = 0
         lastUpdate = nil
     }
 
@@ -100,31 +103,30 @@ final class GameState: ObservableObject {
         // 但绝不再改动 currentHand —— 边缘头像偶发命中导致的多认一张，不会再让剩余牌抖动。
         // 自己出的牌不再靠"手牌变少"扣减，而是和 cardRecorder 一样隐含在开局扣手里。
         if handLocked {
-            if !hasHand {
-                lowHandFrames += 1
-                if lowHandFrames >= exitRoundAfterFrames {
+            // v46：锁定之后不再更新手牌。
+            // 手牌只在开局认一次并锁死，之后整局只靠出牌区记三家 —— 手牌区不参与识别，
+            // 既省算力，也不会因为边缘误检多认一张而让剩余数抖动。
+            //
+            // 这个函数在锁定后只承担一个门控职责：手牌彻底消失 = 我这局打完了 / 回到结算界面。
+            // 连续 3 次空才退，避免手指挡住手牌那一两帧把对局误关。
+            if ranks.isEmpty {
+                emptyHandFrames += 1
+                if emptyHandFrames >= 3 {
                     isInRound = false
-                    lowHandFrames = 0
+                    emptyHandFrames = 0
                     pendingSignature = [:]
                     pendingFrames = [:]
                     emptyFrames = [:]
                     cooldownUntil = [:]
                 }
             } else {
-                lowHandFrames = 0
+                emptyHandFrames = 0
                 if !isInRound {
                     isInRound = true
                     pendingSignature = [:]
                     pendingFrames = [:]
                     emptyFrames = [:]
                     cooldownUntil = [:]
-                }
-                // v40：锁定后只接受"手牌变少"——那是我自己出牌了（两帮没有摸牌，只会减少）。
-                // 旧版完全忽略后续手牌，导致自己出的牌永远不从剩余里扣，剩余数偏高。
-                // 变多一律当识别抖动丢弃，避免边缘误检出多一张牌把剩余数搅乱。
-                if ranks.count < currentHand.count && ranks.count >= minHandForRound {
-                    currentHand = ranks
-                    recalculate()
                 }
             }
             return
@@ -194,7 +196,8 @@ final class GameState: ObservableObject {
         }
     }
 
-    /// 手动扣掉一张牌（识别错误时的兜底）
+    /// 手动扣掉一张牌（识别错误时的兜底）。
+    /// v46：三家都记在 plays 里（我方也一样，因为手牌锁死后不再变动）。
     func manualRemove(_ rank: String, seat: Seat = .selfPlayer) {
         plays[seat, default: []].append(
             PlayEvent(time: Date().timeIntervalSince1970, rank: rank, confidence: 1, seat: seat)
@@ -281,14 +284,18 @@ final class GameState: ObservableObject {
         recalculate()
     }
 
-    /// 剩余 = 整副牌 - 自己的手牌 - 三家出过的牌
+    /// 剩余 = 整副牌 - 开局手牌 - 三家出过的牌
+    ///
+    /// v46：基准从 currentHand 换成 initialHand。手牌锁死后不再更新，
+    /// currentHand 本来也不会变，但用 initialHand 语义更清楚：
+    /// "我开局那 20 张"是固定的，我方之后出了什么，由出牌区记进 plays[.selfPlayer]。
+    /// 这样既不依赖手牌识别，也不会出现"手牌扣一次 + 出牌区再扣一次"的双扣。
     func recalculate() {
         var seen = fullDeck()
         func consume(_ r: String) {
             if seen[r, default: 0] > 0 { seen[r, default: 0] -= 1 }
         }
-        // v28：用当前手牌而非首帧手牌——自己出牌后手牌变少，剩余自动正确减少
-        for r in (currentHand.isEmpty ? initialHand : currentHand) { consume(r) }
+        for r in (initialHand.isEmpty ? currentHand : initialHand) { consume(r) }
         for seat in Seat.allCases {
             for e in plays[seat] ?? [] { consume(e.rank) }
         }
