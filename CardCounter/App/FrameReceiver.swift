@@ -210,7 +210,7 @@ final class FrameReceiver: ObservableObject {
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
         // v49：raw 尺寸 / 帧龄 / 尺度一起打出来 —— 下次再出错，一张截图就能定位是哪一环
-        let dbg = "v49 \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
+        let dbg = "v50 \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
             + " \(ageStr)s 手\(hand.count) 分\(String(format: "%.2f", handBest))"
             + " 出\(playTotal) x\(String(format: "%.2f", recognizer.lastHandScale))"
 
