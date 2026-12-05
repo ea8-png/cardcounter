@@ -175,7 +175,12 @@ final class FrameReceiver: ObservableObject {
         let changed = recognizer.sceneChanged(in: image)
 
         // 2) 手牌：未稳定/画面变化/每 40 帧兜底 时重认
-        let needHand = changed.hand > 0.020 || !handStable || frameIndex % 40 == 1
+        //    v46：锁定之后手牌不再参与记牌（整局只认出牌区），所以也不主动重认了，
+        //    只有手牌区真的变了才看一眼 —— 那一眼只用来判断"手牌是不是没了"（结束对局的门控）。
+        let lockedNow = state.handLocked
+        let needHand = lockedNow
+            ? changed.hand > 0.020
+            : (changed.hand > 0.020 || !handStable || frameIndex % 40 == 1)
         if needHand {
             let h = recognizer.recognizeHand(in: image)
             handCache = h
@@ -183,7 +188,8 @@ final class FrameReceiver: ObservableObject {
         }
         let handBest = recognizer.lastHandBest
         let hand = handCache
-        let inRoundNow = hand.count >= 6
+        // 锁定前要 >=6 张才算开局；锁定后只要还剩牌就仍在局中（残局剩 1~2 张不能停记）
+        let inRoundNow = lockedNow ? (hand.count >= 1) : (hand.count >= 6)
 
         // 3) 出牌：只有对局中才算；画面变了立刻算，静止时每 20 帧（约 10s）兜底一次
         if inRoundNow && (changed.table > 0.020 || frameIndex % 20 == 0) {
@@ -193,7 +199,7 @@ final class FrameReceiver: ObservableObject {
         }
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
-        let dbg = "v45 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
+        let dbg = "v46 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
 
         // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
         let isBest = handBest > bestScoreInternal
