@@ -46,6 +46,18 @@ final class FrameReceiver: ObservableObject {
     private var orientationUndecided = false
     /// 诊断：方向标签（"R+" 顺时针 / "R-" 逆时针 / "R?" 未定）
     private var orientationTag: String { fixedOrientation.map { $0 ? "R+" : "R-" } ?? "R?" }
+    /// v52：上一次判定成功的方向。残局只剩一两张牌时手牌区白卡比例本来就低，
+    /// 这时不该"待判 + 整帧跳过"，直接沿用上一次的方向。
+    private var lastGoodOrientation: Bool?
+    /// v52：手牌稳定性 —— 必须连续 3 次识别结果完全一致（或张数连续 4 帧不再增长）才算发牌结束
+    private var handSig = ""
+    private var handSigCount = 0
+    /// 本局见过的最多张的那次手牌识别（发牌结束时用它锁定）
+    private var handPeak: [String] = []
+    private var handPeakCount = 0
+    private var handFlatFrames = 0
+    /// 上一帧的锁定状态（用于识别"新一局开牌"）
+    private var lastLocked = false
     private let queue = DispatchQueue(label: "counter.recognize", qos: .userInitiated)
 
     /// 单帧在飞标志 + 待办标志（只在主线程读写）
@@ -138,21 +150,28 @@ final class FrameReceiver: ObservableObject {
         let ccw = rotatedCG(cg, clockwise: false)
         let a = recognizer.handWhiteRatio(cw)
         let b = recognizer.handWhiteRatio(ccw)
-        if max(a, b) > 0.22 {
-            fixedOrientation = a >= b
+        // 有一边明显看得见手牌（≥10% 白卡）才判定；发牌前/结算/残局剩一两张时都低于这个值
+        if max(a, b) >= 0.10 {
+            let dir = a >= b
+            fixedOrientation = dir
+            lastGoodOrientation = dir
             orientFailStreak = 0
-            return UIImage(cgImage: (a >= b) ? cw : ccw)
+            return UIImage(cgImage: dir ? cw : ccw)
         }
-        // 两边都看不到手牌（发牌前 / 结算画面）：这一帧先不认，等有牌了再判
-        orientationUndecided = true
-        return UIImage(cgImage: cw)
+        // v52：两边都看不到手牌 —— 沿用上一次判定成功的方向继续认，**不再整帧跳过**。
+        // 旧版在这里判定"待判"并跳过识别，而手牌一少（残局 1~2 张）白卡比例永远上不去，
+        // 于是一局打到后半程就彻底卡死（用户截图里的"竖帧待判"）。
+        // 只有从来没判定成功过（刚装好/刚重启）才跳过这一帧。
+        orientationUndecided = (lastGoodOrientation == nil)
+        let dir = lastGoodOrientation ?? true
+        return UIImage(cgImage: dir ? cw : ccw)
     }
 
-    /// v51：锁错方向的自愈。竖帧下连续若干帧的最高分都低于"任何一张牌该有的分数"，
-    /// 说明方向反了（或采集链路变了），清掉判定重新看一眼。
-    private func noteOrientationHealth(handBest: Float, handCount: Int) {
+    /// v51/v52：锁错方向的自愈。只有"手牌区确实有白卡、却一张都认不出来"才算方向错；
+    /// 手牌本来就空（残局/结算）时不算，否则会把已经判对的方向反复清掉。
+    private func noteOrientationHealth(handBest: Float, handCount: Int, hasHand: Bool) {
         guard lastFrameWasPortrait else { orientFailStreak = 0; return }
-        if handCount >= 6 || handBest >= 0.62 {
+        guard hasHand, handCount < 6, handBest < 0.62 else {
             orientFailStreak = 0
             return
         }
@@ -222,7 +241,7 @@ final class FrameReceiver: ObservableObject {
         // v51：竖帧但两个方向都看不到手牌 —— 这一帧不识别（脏结果会污染手牌缓存和方向判定）
         if orientationUndecided {
             let idx = frameIndex
-            let dbg = "v51 \(orientationTag) F\(idx) \(rawDims)>\(dims) \(ageStr)s 竖帧待判（看不到手牌）"
+            let dbg = "v52 \(orientationTag) F\(idx) \(rawDims)>\(dims) \(ageStr)s 竖帧待判（看不到手牌）"
             DispatchQueue.main.async {
                 self.framesReceived = idx
                 self.frameDims = dims
@@ -238,20 +257,56 @@ final class FrameReceiver: ObservableObject {
         //    v46：锁定之后手牌不再参与记牌（整局只认出牌区），所以也不主动重认了，
         //    只有手牌区真的变了才看一眼 —— 那一眼只用来判断"手牌是不是没了"（结束对局的门控）。
         let lockedNow = state.handLocked
+        // v52：从"已锁定"回到"未锁定" = 新一局开牌，稳定性统计必须清零重来，
+        // 否则上一局的 handPeak（那手旧牌）会被当成新一局的开局手牌。
+        if !lockedNow && lastLocked {
+            handSig = ""
+            handSigCount = 0
+            handPeak = []
+            handPeakCount = 0
+            handFlatFrames = 0
+            handCache = []
+            handStable = false
+        }
+        lastLocked = lockedNow
         let needHand = lockedNow
             ? changed.hand > 0.020
             : (changed.hand > 0.020 || !handStable || frameIndex % 40 == 1)
         if needHand {
             let h = recognizer.recognizeHand(in: image)
             handCache = h
-            // v49：12 张以上才算"稳"。发牌动画途中认出 6~10 张也算稳的话，
-            // 之后画面不再变（手牌已经摆好但和缓存的旧结果一样）就再也不会重认了。
-            handStable = h.count >= 12
+            // v52：手牌必须"连续 3 次结果完全一致"才算发牌结束。
+            // 发牌是分批发下来的，以前凑够 12 张就锁，锁在一手 16 张的残牌上，
+            // 后面才发到的 9/8/6/3/5/2/王 全被算成"还在牌堆里"，剩余数对这些点数永远是 8。
+            let sig = h.sorted().joined(separator: "|")
+            if !h.isEmpty && sig == handSig {
+                handSigCount += 1
+            } else {
+                handSig = sig
+                handSigCount = 1
+            }
+            // 发牌过程中张数只增不减，先记住"见过的最全的那一次"
+            if h.count > handPeakCount {
+                handPeak = h
+                handPeakCount = h.count
+            }
+            // 张数不再增长（没超过历史最多）就累加；一旦又涨就清零重来
+            if h.count >= 12 && h.count <= handPeakCount {
+                handFlatFrames += 1
+            } else {
+                handFlatFrames = 0
+            }
+            // 锁定的两个条件满足任一即可：
+            //  · 连续 3 次识别结果完全相同；或
+            //  · 连续 4 帧张数不再增长（识别偶尔抖一两张时也能锁，不至于卡死不记牌）
+            handStable = h.count >= 12 && (handSigCount >= 3 || handFlatFrames >= 4)
+            if handStable { handCache = handPeak }    // 用见过的最全的那一帧当开局手牌
         }
         let handBest = recognizer.lastHandBest
         let hand = handCache
-        // v51：方向锁错的自愈（竖帧连续认不出时清掉方向判定，下一帧重判）
-        noteOrientationHealth(handBest: handBest, handCount: hand.count)
+        // v51/v52：方向锁错的自愈（"手牌区有白卡却认不出"连续 6 帧 → 清掉方向重判）
+        let whiteNow = image.cgImage.map { recognizer.handWhiteRatio($0) } ?? 0
+        noteOrientationHealth(handBest: handBest, handCount: hand.count, hasHand: whiteNow > 0.15)
         // 锁定前要 >=6 张才算开局；锁定后只要还剩牌就仍在局中（残局剩 1~2 张不能停记）
         let inRoundNow = lockedNow ? (hand.count >= 1) : (hand.count >= 6)
 
@@ -264,7 +319,7 @@ final class FrameReceiver: ObservableObject {
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
         // v49：raw 尺寸 / 帧龄 / 尺度一起打出来 —— 下次再出错，一张截图就能定位是哪一环
-        let dbg = "v51 \(orientationTag) \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
+        let dbg = "v52 \(orientationTag) \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
             + " \(ageStr)s 手\(hand.count) 分\(String(format: "%.2f", handBest))"
             + " 出\(playTotal) x\(String(format: "%.2f", recognizer.lastHandScale))"
 
@@ -297,7 +352,7 @@ final class FrameReceiver: ObservableObject {
                 self.bestFrameDims = dims
                 self.previewImage = image
             }
-            self.state.updateCurrentHand(hand)
+            self.state.updateCurrentHand(hand, stable: self.handStable || self.state.handLocked)
             self.state.ingest(framePlays: plays, time: Date().timeIntervalSince1970)
             self.inRound = self.state.isInRound
         }
@@ -321,6 +376,12 @@ final class FrameReceiver: ObservableObject {
         orientFailStreak = 0
         lastFrameWasPortrait = false
         orientationUndecided = false
+        // v52：手牌稳定性一起清（下一局要重新等发牌结束）
+        handSig = ""
+        handSigCount = 0
+        handPeak = []
+        handPeakCount = 0
+        handFlatFrames = 0
     }
 
     /// 把手牌区裁下来缩成一条，供悬浮窗显示（诊断"录屏到底送来了什么"）
