@@ -15,7 +15,7 @@ final class GameState: ObservableObject {
     /// 准备/结算画面（没有手牌）识别出的任何"出牌"都是背景纹理误报，一律不记。
     @Published var isInRound = false
     @Published var plays: [Seat: [PlayEvent]] = [
-        .left: [], .selfPlayer: [], .right: []
+        .partner: [], .left: [], .selfPlayer: [], .right: []
     ]
     @Published var remaining: [String: Int] = Deck.full()
     /// v40：悬浮窗底部的诊断行（帧数/尺寸/手牌张数/分数/出牌命中数）。
@@ -54,6 +54,18 @@ final class GameState: ObservableObject {
     /// 两副牌玩法：同一点数全场共 8 张，一口气出 8 张同点数（两炸）是合法的，
     /// 只有超过 8 才必是误匹配。（旧值 4 是按单副牌写的，会导致合法两炸被整手丢弃）
     private let maxSameRankInOneHand = 8
+    /// 手牌差额 = 我刚出的牌。要求新牌确实更少、且"多认出来"的不超过 1 张
+    /// （单帧抖动漏认/误认一张时仍然放行，避免手牌永远卡在旧值）。
+    private func handDiff(from old: [String], to new: [String]) -> [String]? {
+        guard !new.isEmpty, new.count < old.count, old.count - new.count <= 20 else { return nil }
+        var pool: [String: Int] = [:]
+        for r in old { pool[r, default: 0] += 1 }
+        for r in new {
+            if let n = pool[r], n > 0 { pool[r] = n - 1 } else { return nil }
+        }
+        return pool.flatMap { Array(repeating: $0.key, count: $0.value) }
+    }
+
     /// v28 牌型校验：两副牌一局中，同一座位单一点数最多 8 张（= 全副牌该点数张数）
     private let deckLimitPerRank = 8
     /// v28：手牌数达到这个门槛才算"对局中"（两帮开局 20+ 张，低于 6 必是准备/结算）
@@ -71,7 +83,7 @@ final class GameState: ObservableObject {
         currentHand = []
         handLocked = false
         isInRound = false
-        plays = [.left: [], .selfPlayer: [], .right: []]
+        plays = [.partner: [], .left: [], .selfPlayer: [], .right: []]
         remaining = fullDeck()
         currentSignature = [:]
         pendingSignature = [:]
@@ -127,6 +139,22 @@ final class GameState: ObservableObject {
                     pendingFrames = [:]
                     emptyFrames = [:]
                     cooldownUntil = [:]
+                }
+                // 我方出的牌：不靠出牌区（用户要求），用手牌差额补。
+                // FrameReceiver 只在手牌区真的变了才认一次，这一眼顺便算差额，不额外增加识别。
+                if ranks.count < currentHand.count,
+                   let played = handDiff(from: currentHand, to: ranks) {
+                    for r in played {
+                        let already = plays[.selfPlayer, default: []]
+                            .reduce(0) { $0 + ($1.rank == r ? 1 : 0) }
+                        guard already < maxPerRankPerSeat else { continue }
+                        plays[.selfPlayer, default: []].append(
+                            PlayEvent(time: Date().timeIntervalSince1970, rank: r,
+                                      confidence: 0, seat: .selfPlayer))
+                    }
+                    currentHand = ranks      // 只当"上一手"基线用，剩余计算走 initialHand
+                    lastUpdate = Date()
+                    recalculate()
                 }
             }
             return
