@@ -21,14 +21,19 @@ enum Config {
     static let finishedNotification = "com.example.cardcounter.finished"
 }
 
-// 主机位：三人斗地主中，左/中/右三个出牌位
+// 主机位：四人两帮（我 + 对家 + 左家 + 右家），对家坐在正上方、牌出在中央上方那行
 enum Seat: String, Codable, CaseIterable {
+    case partner = "partner"      // 上家/对家：正上方，出牌在中央上方那一行
     case left = "left"
     case selfPlayer = "self"
     case right = "right"
 
+    /// 需要识别出牌的三家（我方不记：手牌锁死后由手牌差额补）
+    static var opponents: [Seat] { [.partner, .left, .right] }
+
     var label: String {
         switch self {
+        case .partner: return "上家"
         case .left: return "左家"
         case .selfPlayer: return "我方"
         case .right: return "右家"
