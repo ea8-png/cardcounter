@@ -68,7 +68,7 @@ struct ContentView: View {
                             Text("已见 \(state.seenCount)/\(state.totalCards)").font(.caption).foregroundColor(.secondary)
                         }
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 6) {
-                            ForEach(Deck.ranks + ["BJ", "SJ"], id: \.self) { r in
+                            ForEach([Deck.joker] + Deck.ranks, id: \.self) { r in
                                 VStack(spacing: 2) {
                                     Text(label(r)).font(.caption2).foregroundColor(.secondary)
                                     Text("\(state.remaining[r] ?? 0)")
@@ -177,7 +177,8 @@ struct ContentView: View {
     }
 
     private func label(_ r: String) -> String {
-        r == "BJ" ? "大" : (r == "SJ" ? "小" : r)
+        // v50：BJ/SJ 已合并成"王"一列
+        r == "BJ" || r == "SJ" ? Deck.joker : r
     }
 }
 
@@ -240,7 +241,7 @@ struct ManualEntryView: View {
                 .pickerStyle(.segmented)
 
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: 8) {
-                    ForEach(Deck.ranks + ["BJ", "SJ"], id: \.self) { r in
+                    ForEach([Deck.joker] + Deck.ranks, id: \.self) { r in
                         Button(r) {
                             state.manualRemove(r, seat: seat)
                             dismiss()
