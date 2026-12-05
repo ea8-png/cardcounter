@@ -47,13 +47,17 @@ final class GameState: ObservableObject {
     /// 出牌记录后的冷却时间：出牌画面会停留多帧，冷却期内不再重复计入
     private var cooldownUntil: [Seat: TimeInterval] = [:]
     /// 某座位连续多少帧没有牌，才认为这一手翻篇、清掉"已记录签名"
-    private let clearSignatureAfterEmptyFrames = 6
+    /// v53：录屏改成 4 帧/秒后，这个计数按时间算就是 1 秒。同一座位连着出两手同点数的牌
+    /// （例如先后各一张 2）时，中间只要空出 1 秒就当成新的一手，不会被去重吞掉。
+    private let clearSignatureAfterEmptyFrames = 4
     /// 各座位当前连续空帧数
     private var emptyFrames: [Seat: Int] = [:]
-    private let confirmFrames = 3
+    /// v53：4 帧/秒下 2 帧 = 0.5 秒就确认。出牌区已经改成几何法（先数张数再认点数），
+    /// 单帧误报率极低，不需要再等 3 帧——等 3 帧正好会漏掉"只停一秒"的快牌。
+    private let confirmFrames = 2
     /// v52：4.0 秒太长了 —— 一手牌在桌上停留也就 3 秒左右，冷却期一过下一手已经开始，
     /// 结果整手被吞掉。防重复已经由 currentSignature 负责，冷却只用于压住动画抖动。
-    private let cooldown: TimeInterval = 1.0
+    private let cooldown: TimeInterval = 0.8
     /// 2 副牌每个点数总共 8 张；同一座位同一点数绝不可能超过这个数。
     /// 超出的全部是重复计数（画面停留/识别抖动），直接丢弃。
     private let maxPerRankPerSeat = 8
