@@ -310,18 +310,26 @@ final class FrameReceiver: ObservableObject {
         // 锁定前要 >=6 张才算开局；锁定后只要还剩牌就仍在局中（残局剩 1~2 张不能停记）
         let inRoundNow = lockedNow ? (hand.count >= 1) : (hand.count >= 6)
 
-        // 3) 出牌：只有对局中才算；画面变了立刻算，静止时每 20 帧（约 10s）兜底一次
-        if inRoundNow && (changed.table > 0.020 || frameIndex % 20 == 0) {
+        // 3) 出牌：只有对局中才算。
+        //    v53：出牌区换成几何法（白卡簇宽度数张数 + 逐张角标），一帧不到 2ms，
+        //    所以**每帧都扫**。旧版要等"桌面区差分 > 0.02"才扫，出牌快的时候
+        //    牌刚放上去就被下一手盖掉，那一帧永远等不到 → 用户说的"出牌快了跟不上"。
+        if inRoundNow {
             playsCache = recognizer.recognizePlays(in: image)
-        } else if !inRoundNow {
+        } else {
             playsCache = [.partner: [], .left: [], .selfPlayer: [], .right: []]
         }
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
+        // v53 诊断：把三家各自认到的牌直接打出来（左-右-上），出错时一眼能看出是漏张还是错点数
+        let pShort = { (s: Seat) -> String in
+            let a = plays[s] ?? []
+            return a.isEmpty ? "-" : a.joined(separator: "")
+        }
         // v49：raw 尺寸 / 帧龄 / 尺度一起打出来 —— 下次再出错，一张截图就能定位是哪一环
-        let dbg = "v52 \(orientationTag) \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
+        let dbg = "v53 \(orientationTag) \(recognizer.flipTag) F\(frameIndex) \(rawDims == dims ? dims : "\(rawDims)>\(dims)")"
             + " \(ageStr)s 手\(hand.count) 分\(String(format: "%.2f", handBest))"
-            + " 出\(playTotal) x\(String(format: "%.2f", recognizer.lastHandScale))"
+            + " 出\(playTotal) L\(pShort(.left)) R\(pShort(.right)) P\(pShort(.partner))"
 
         // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
         let isBest = handBest > bestScoreInternal
