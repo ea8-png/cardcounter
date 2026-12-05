@@ -168,6 +168,18 @@ final class CardRecognizer {
     private var vFlipDecided: Bool?
     /// 诊断：给悬浮窗看的当前方向（"F1" / "F0" / "?"）
     private(set) var flipTag = "?"
+    /// v49：实测的牌面尺度（1.0 = 按 1334x750 原生标定）。
+    /// 采集链路一旦出现缩放（换机型 / 录屏分辨率变化 / 竖帧旋转），窗口大小就会差 10%~20%，
+    /// NCC 会从 0.98 掉到 0.55 左右且一张都命中不了 —— 这时按 ±11% / ±20% 重跑一遍即可救回。
+    private(set) var scaleLocked: Float?
+    /// 诊断：最近一次认手牌用的尺度
+    private(set) var lastHandScale: Float = 1.0
+    /// 诊断：最近一次认手牌用的 ROI（悬浮窗画"手牌区缩略条"用）
+    private(set) var lastHandROI = CGRect(x: 0.075, y: 0.636, width: 0.915, height: 0.112)
+    /// 连续多少帧认不出手牌了（用来决定"清掉方向和尺度缓存"）
+    private var badHandFrames = 0
+    /// 手牌张数达到这个数才认为"真的认出来了"（两帮开局 27 张，发牌动画中途会只认出 6~10 张）
+    private let solidHandCount = 12
 
     // MARK: - 区域
 
@@ -256,37 +268,86 @@ final class CardRecognizer {
     // MARK: - 对外接口
 
     /// 识别底部手牌（开局用），返回点数数组（左到右）
+    ///
+    /// v49 重写选优逻辑。旧版是「谁先凑够 6 张就用谁」就 break：
+    ///  1. 发牌动画到一半时也能凑够 6 张 → 锁在一手残缺的牌上，整局剩余全错；
+    ///  2. 方向翻转错了时，8/10/9 这种近似轴对称的字形照样能凑到 6 张 → 锁在错误方向上，
+    ///     之后每帧都只跑那个错误方向，再也回不来（悬浮窗上是 F1 + 手6）。
+    ///     （实测这份牌面：正确方向 26 张/0.98，错误方向恰好 6 张/0.95 —— 门槛 6 太危险）
+    ///  3. 尺度一旦和标定不符（录屏分辨率变化），分只有 0.55 上下、一张都命中不了，
+    ///     旧版没有任何兜底，只能一直空转。
+    /// 现在改成：把所有（ROI × 方向 × 尺度）组合都算完，按「张数优先、分数其次」选最优，
+    /// 并且只有张数 >= 12 才认定为"真的认出来了"，才允许缓存方向与尺度。
     func recognizeHand(in image: UIImage) -> [String] {
         var bestHits: [Hit] = []
+        var bestFlip: Bool?
+        var bestScale: Float = 1.0
+        var bestROI = handBand
         var bestScore: Float = 0
-        var usedFlip: Bool?
-        // 方向未定时两个方向都试；定了就只跑一个
+        var bestHitsScore: Float = -9
+
         let flips: [Bool] = vFlipDecided.map { [$0] } ?? [true, false]
-        // 两级搜索：先手牌角标横带，命中不足再退回整块手牌区（换皮肤/换布局时只会变慢，不会漏）。
-        // 真机走 CGContext 出来是倒的（见 buildGrids），所以默认先试补偿翻转。
+        let primaryScale: Float = scaleLocked ?? 1.0
+
+        func attempt(_ roi: CGRect, _ flip: Bool, _ k: Float) -> (hits: [Hit], score: Float) {
+            let h = match(image: image, roi: roi, set: hand,
+                          size: CGSize(width: 36 * CGFloat(k), height: 40 * CGFloat(k)),
+                          threshold: 0.80, minDX: 26, minDY: 40,
+                          flipV: flip, radius: 2)
+            return (h, lastBestScore)
+        }
+
+        func consider(_ r: (hits: [Hit], score: Float), _ roi: CGRect, _ flip: Bool, _ k: Float) {
+            bestScore = max(bestScore, r.score)
+            let better = r.hits.count > bestHits.count ||
+                (r.hits.count == bestHits.count && r.score > bestHitsScore)
+            guard better else { return }
+            bestHits = r.hits
+            bestFlip = flip
+            bestScale = k
+            bestROI = roi
+            bestHitsScore = r.score
+        }
+
+        // 第一轮：角标横带（快），方向未定时两个方向都试
         for roi in [handBand, handRegion] {
             for flip in flips {
-                var h = match(image: image, roi: roi, set: hand,
-                              size: CGSize(width: 36, height: 40), threshold: 0.80,
-                              minDX: 26, minDY: 40, flipV: flip, radius: 2)
-                bestScore = max(bestScore, lastBestScore)
-                bothJokers(image: image, roi: roi, flipV: flip, into: &h)
-                if h.count > bestHits.count {
-                    bestHits = h
-                    usedFlip = flip
-                }
-                if bestHits.count >= 6 { break }
+                consider(attempt(roi, flip, primaryScale), roi, flip, primaryScale)
             }
-            if bestHits.count >= 6 { break }
+            if bestHits.count >= solidHandCount { break }
         }
-        if bestHits.count >= 6, let f = usedFlip {
+
+        // 第二轮：尺度兜底（只在第一轮明显不行时才跑，正常路径不增加开销）
+        if bestHits.count < solidHandCount {
+            for k in [0.89 as Float, 1.12, 0.80, 1.22] where k != primaryScale {
+                for flip in flips {
+                    consider(attempt(handBand, flip, k), handBand, flip, k)
+                }
+                if bestHits.count >= solidHandCount { break }
+            }
+        }
+
+        // 王：只在选中的那个（ROI, 方向, 尺度）上扫一遍 —— 旧版在四个组合上各扫一遍，纯浪费
+        if let f = bestFlip {
+            bothJokers(image: image, roi: bestROI, flipV: f, scale: bestScale, into: &bestHits)
+        }
+
+        // 只有"真的认出来了"才缓存方向/尺度；单帧失败不再立刻清缓存（发牌动画、切后台都会单帧失败）
+        if bestHits.count >= solidHandCount, let f = bestFlip {
             vFlipDecided = f
+            scaleLocked = bestScale
             flipTag = f ? "F1" : "F0"
-        } else if vFlipDecided != nil {
-            // 之前定下的方向这次不灵了（换设备/系统版本变了），清掉缓存下帧重测
-            vFlipDecided = nil
-            flipTag = "?"
+            badHandFrames = 0
+        } else {
+            badHandFrames += 1
+            if badHandFrames >= 3, vFlipDecided != nil {
+                vFlipDecided = nil
+                scaleLocked = nil
+                flipTag = "?"
+            }
         }
+        lastHandScale = bestScale
+        lastHandROI = bestROI
         lastHandBest = bestScore
         return bestHits.sorted { $0.centerX < $1.centerX }.map { $0.rank }
     }
@@ -297,12 +358,14 @@ final class CardRecognizer {
     /// 窗口大了一倍多，24x24 采样后字形被大片白底稀释，最高分只有 0.63，
     /// 于是"手牌里的王永远认不出来"，记牌器的大/小一直是满的。
     /// 换成按真实字形重裁的模板后：有王的帧 0.94，无王帧最高 0.57。
-    private func bothJokers(image: UIImage, roi: CGRect, flipV: Bool, into hits: inout [Hit]) {
+    private func bothJokers(image: UIImage, roi: CGRect, flipV: Bool, scale: Float,
+                            into hits: inout [Hit]) {
         guard handJoker.count > 0, let cg = image.cgImage else { return }
+        let k = CGFloat(scale)
         // 阈值 0.85：正样本 0.94、负样本（纯数字牌面）≤0.57，留足余量
         let js = match(image: image, roi: roi, set: handJoker,
-                       size: CGSize(width: 9, height: 30), threshold: 0.85,
-                       minDX: 30, minDY: 40, coarseThreshold: 0,
+                       size: CGSize(width: 9 * k, height: 30 * k), threshold: 0.85,
+                       minDX: 30 * k, minDY: 40 * k, coarseThreshold: 0,
                        flipV: flipV, radius: 2)
         guard !js.isEmpty else { return }
         let W = CGFloat(cg.width), H = CGFloat(cg.height)
@@ -310,7 +373,8 @@ final class CardRecognizer {
         for h in js {
             let cx = (roi.minX + h.centerX * roi.width) * W
             let cy = (roi.minY + h.centerY * roi.height) * H
-            var rect = CGRect(x: cx - 4.5 * s, y: cy - 15 * s, width: 9 * s, height: 30 * s)
+            var rect = CGRect(x: cx - 4.5 * s * k, y: cy - 15 * s * k,
+                              width: 9 * s * k, height: 30 * s * k)
             if flipV { rect.origin.y = H - rect.maxY }
             // 大王角标红、小王黑 —— 和出牌区同一套判色
             let red = jokerIsRed(cg, rect: rect)
