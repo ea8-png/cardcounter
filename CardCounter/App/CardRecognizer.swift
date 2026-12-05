@@ -58,7 +58,11 @@ final class CardRecognizer {
             coarseMasked.reserveCapacity(keys.count * 36)
             for k in keys {
                 guard let t = dict[k], t.count == 576 else { continue }
-                used.append(k)
+                // v48：允许一个点数带多份模板（相位不同）。key 写成 "10|2"，
+                // 上半段才是真实点数名 —— 桌面上两张同点数牌的字形相位差 4~6px 就能让
+                // NCC 从 0.95 掉到 0.6，单模板永远只认得出其中一张。
+                let rankName = k.split(separator: "|").first.map(String.init) ?? k
+                used.append(rankName)
                 full.append(contentsOf: t)
                 coarse.append(contentsOf: pool6(t))
                 masked.append(contentsOf: maskedNorm(t))
@@ -144,11 +148,12 @@ final class CardRecognizer {
 
     private let hand = TemplateSet.build(CardRecognizer.load("hand_templates"))
     private let played = TemplateSet.build(CardRecognizer.load("played_templates"))
-    /// 大小王角标是竖排 5 字母 JOKER（14x50 窗口），与横排数字模板结构不同，单独一份。
-    private let joker = TemplateSet.build(CardRecognizer.load("joker_templates"))
-    /// 出牌区的王：桌面上的牌是叠着摆的，除最右那张每张只露出约 19px 的窄条，
-    /// 王的 JOKER 竖排字母在这一条里只占约 10x36（1334 标定），比手牌那份 14x50 更小更窄，
-    /// 因此单独做一份模板；用同一份去比手牌尺度会错位（分数掉到 0.8 以下）。
+    /// v48：手牌的王。手牌上的牌比桌面出牌区的牌大一圈，JOKER 竖排字母实测 9x30
+    /// （桌面那份是 9x32 但字形更细），两者互相匹配只有 0.4~0.6，必须分开两份。
+    private let handJoker = TemplateSet.build(CardRecognizer.load("hand_joker_templates"))
+    /// 出牌区的王：叠牌时只露出约 9x32 的窄条。旧版用 10x36 窗口 + 旧模板，
+    /// 正样本最高只有 0.8 上下，等于完全认不出；换成按真实字形重裁的 9x32 后
+    /// 正样本 0.933~0.942、负样本最高 0.750，阈值 0.88 分得很开。
     private let playedJoker = TemplateSet.build(CardRecognizer.load("played_joker_templates"))
 
     /// 诊断：最近一次 match 扫到的全局最高分
@@ -286,15 +291,33 @@ final class CardRecognizer {
         return bestHits.sorted { $0.centerX < $1.centerX }.map { $0.rank }
     }
 
-    /// 大小王：竖排 JOKER，14x50 窗口，独立阈值。
+    /// 手牌里的大小王：JOKER 竖排字母，9x30 窗口，独立阈值。
+    ///
+    /// v48 之前这里是 14x50 窗口 + 旧模板，而手牌上真实的 JOKER 只有 9x30——
+    /// 窗口大了一倍多，24x24 采样后字形被大片白底稀释，最高分只有 0.63，
+    /// 于是"手牌里的王永远认不出来"，记牌器的大/小一直是满的。
+    /// 换成按真实字形重裁的模板后：有王的帧 0.94，无王帧最高 0.57。
     private func bothJokers(image: UIImage, roi: CGRect, flipV: Bool, into hits: inout [Hit]) {
-        guard joker.count > 0 else { return }
-        // 阈值 0.93：数字牌的左边缘会被王模板刷到 0.87-0.89，而真实王角标能到 0.94-0.98，
-        // 抬到 0.93 只留真命中（宁可漏一张，不要在"大/小"两列里凭空扣牌）
-        hits.append(contentsOf: match(image: image, roi: roi, set: joker,
-                                      size: CGSize(width: 14, height: 50), threshold: 0.93,
-                                      minDX: 30, minDY: 40, coarseThreshold: 0,
-                                      flipV: flipV, radius: 2))
+        guard handJoker.count > 0, let cg = image.cgImage else { return }
+        // 阈值 0.85：正样本 0.94、负样本（纯数字牌面）≤0.57，留足余量
+        let js = match(image: image, roi: roi, set: handJoker,
+                       size: CGSize(width: 9, height: 30), threshold: 0.85,
+                       minDX: 30, minDY: 40, coarseThreshold: 0,
+                       flipV: flipV, radius: 2)
+        guard !js.isEmpty else { return }
+        let W = CGFloat(cg.width), H = CGFloat(cg.height)
+        let s = W / 1334.0
+        for h in js {
+            let cx = (roi.minX + h.centerX * roi.width) * W
+            let cy = (roi.minY + h.centerY * roi.height) * H
+            var rect = CGRect(x: cx - 4.5 * s, y: cy - 15 * s, width: 9 * s, height: 30 * s)
+            if flipV { rect.origin.y = H - rect.maxY }
+            // 大王角标红、小王黑 —— 和出牌区同一套判色
+            let red = jokerIsRed(cg, rect: rect)
+            hits.append(Hit(rank: red ? "BJ" : "SJ", score: h.score,
+                            centerX: h.centerX, centerY: h.centerY,
+                            gx: h.gx, gy: h.gy))
+        }
     }
 
     /// v45：出牌区的王。
@@ -302,19 +325,19 @@ final class CardRecognizer {
     /// 数字模板对 JOKER 那一列完全没有分（竖排 5 个字母，不是点数），
     /// 所以之前王出了永远不记。王必须单独扫一遍。
     ///
-    /// 这里不走「金字塔粗筛」：窗口只有 10x36，6x6 缩略会把 5 个字母糊成一团，
+    /// 这里不走「金字塔粗筛」：窗口只有 9x32，6x6 缩略会把 5 个字母糊成一团，
     /// 粗筛分不出真假（负样本也能到 0.6+）。改成「白卡预筛 + 直接精算」——
     /// 王的窗口白底占比稳定在 0.71 左右，深色桌面/牌背/牌缝全被挡掉（只剩 12%~25% 的窗口），
     /// 直接算 24x24 NCC 既准又够快。
     private func jokerHits(in image: UIImage, roi: CGRect, flipV: Bool,
-                           threshold: Float = 0.90) -> [Hit] {
+                           threshold: Float = 0.88) -> [Hit] {
         guard playedJoker.count > 0, let cg = image.cgImage else { return [] }
         let W = CGFloat(cg.width), H = CGFloat(cg.height)
         let px = CGRect(x: roi.minX * W, y: roi.minY * H,
                         width: roi.width * W, height: roi.height * H)
         guard px.width > 32, px.height > 32, let crop = cg.cropping(to: px) else { return [] }
         let s = W / 1334.0
-        let winW: CGFloat = 10, winH: CGFloat = 36
+        let winW: CGFloat = 9, winH: CGFloat = 32
         let gw = Int(24 * px.width / (winW * s))
         let gh = Int(24 * px.height / (winH * s))
         guard gw > 30, gh > 30 else { return [] }
@@ -360,8 +383,8 @@ final class CardRecognizer {
         var kept: [Hit] = []
         for h in raw {
             let clash = kept.contains { k in
-                abs(h.centerX - k.centerX) * px.width < 10 * s &&
-                abs(h.centerY - k.centerY) * px.height < 30 * s
+                abs(h.centerX - k.centerX) * px.width < 9 * s &&
+                abs(h.centerY - k.centerY) * px.height < 28 * s
             }
             if !clash { kept.append(h) }
         }
@@ -441,12 +464,12 @@ final class CardRecognizer {
                                height: tableRegion.height * CGFloat(cg.height))
             for h in js {
                 // 网格坐标 -> 原图像素矩形（flipV 时网格上下是翻过来的，要镜像回去）
-                let lx = CGFloat(h.gx) * 10 * s / 24
-                let ly = CGFloat(h.gy) * 36 * s / 24
+                let lx = CGFloat(h.gx) * 9 * s / 24
+                let ly = CGFloat(h.gy) * 32 * s / 24
                 var rect = CGRect(x: roiPX.minX + lx, y: roiPX.minY + ly,
-                                  width: 10 * s, height: 36 * s)
+                                  width: 9 * s, height: 32 * s)
                 if f {
-                    rect.origin.y = roiPX.minY + roiPX.height - ly - 36 * s
+                    rect.origin.y = roiPX.minY + roiPX.height - ly - 32 * s
                 }
                 let red = jokerIsRed(cg, rect: rect)
                 hits.append(Hit(rank: red ? "BJ" : "SJ", score: h.score,
