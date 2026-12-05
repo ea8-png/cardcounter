@@ -50,13 +50,20 @@ struct PlayEvent: Codable, Hashable {
 
 enum Deck {
     static let ranks = ["3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A", "2"]
-    /// 固定两副牌：每点数 8 张、大小王各 2 张，共 108 张。
+    /// v50：大小王合成一列（用户要求：不区分大小，4 张一列，放在"2"左边）。
+    /// 这样识别端只要判断"这张是不是王"，不用再为红/黑判色，换皮肤也不会错位。
+    static let joker = "王"
+    /// 固定两副牌：每点数 8 张、王 4 张（2 大王 + 2 小王），共 108 张。
     /// 启动时 @Published var remaining 的初值直接读这里，绝不能再按单副 4 张初始化。
     static func full(decks: Int = 2) -> [String: Int] {
         var d = [String: Int]()
         for r in ranks { d[r] = 4 * decks }
-        d["BJ"] = decks  // 大王
-        d["SJ"] = decks  // 小王
+        d[joker] = 2 * decks
         return d
     }
+    /// 识别端仍会给出 BJ / SJ（红黑判色是现成的），统一归到"王"
+    static func norm(_ r: String) -> String {
+        (r == "BJ" || r == "SJ") ? joker : r
+    }
+    static func norm(_ rs: [String]) -> [String] { rs.map(norm) }
 }
