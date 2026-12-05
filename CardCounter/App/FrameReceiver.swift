@@ -46,7 +46,7 @@ final class FrameReceiver: ObservableObject {
 
     /// 识别缓存（只在识别队列读写）
     private var handCache: [String] = []
-    private var playsCache: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
+    private var playsCache: [Seat: [String]] = [.partner: [], .left: [], .selfPlayer: [], .right: []]
     /// 手牌是否已经稳定认出来（稳定后只在画面变化时重认）
     private var handStable = false
     private var frameIndex = 0
@@ -195,11 +195,11 @@ final class FrameReceiver: ObservableObject {
         if inRoundNow && (changed.table > 0.020 || frameIndex % 20 == 0) {
             playsCache = recognizer.recognizePlays(in: image)
         } else if !inRoundNow {
-            playsCache = [.left: [], .selfPlayer: [], .right: []]
+            playsCache = [.partner: [], .left: [], .selfPlayer: [], .right: []]
         }
         let plays = playsCache
         let playTotal = plays.values.reduce(0) { $0 + $1.count }
-        let dbg = "v46 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
+        let dbg = "v47 \(recognizer.flipTag) F\(frameIndex) \(dims) 手\(hand.count) 分\(String(format: "%.2f", handBest)) 出\(playTotal)"
 
         // 诊断：历史最高分那一帧的画面（切回 App 后不会被覆盖）
         let isBest = handBest > bestScoreInternal
@@ -230,7 +230,7 @@ final class FrameReceiver: ObservableObject {
 
     func reset() {
         handCache = []
-        playsCache = [.left: [], .selfPlayer: [], .right: []]
+        playsCache = [.partner: [], .left: [], .selfPlayer: [], .right: []]
         handStable = false
         frameIndex = 0
         bestScoreInternal = 0
