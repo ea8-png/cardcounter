@@ -197,7 +197,13 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                     } else {
                         n = counts[r] ?? 0
                     }
-                    let text = n == 0 ? "·" : "\(n)"
+                    // v48：剩余归零显示 "0"（用户要求），三家没出过的那格继续用 "·" 保持清爽
+                    let text: String
+                    if row == 0 {
+                        text = "\(n)"
+                    } else {
+                        text = n == 0 ? "·" : "\(n)"
+                    }
                     let color: UIColor
                     if row == 0 {
                         color = n == 0 ? .systemRed : .systemYellow   // 全局剩余：黄字，归零红色
