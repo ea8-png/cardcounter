@@ -151,6 +151,10 @@ struct ContentView: View {
                     Text("状态：\(overlayStatus)")
                         .font(.caption)
                         .foregroundColor(.secondary)
+                    // 装在手机上的是哪个包，一眼能看到（悬浮窗诊断行偶尔被游戏挡住）
+                    Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")（\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?")）")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
 
                     HStack {
                         Button("手动记牌") { showManual = true }
