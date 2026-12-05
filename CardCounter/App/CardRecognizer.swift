@@ -146,6 +146,10 @@ final class CardRecognizer {
     private let played = TemplateSet.build(CardRecognizer.load("played_templates"))
     /// 大小王角标是竖排 5 字母 JOKER（14x50 窗口），与横排数字模板结构不同，单独一份。
     private let joker = TemplateSet.build(CardRecognizer.load("joker_templates"))
+    /// 出牌区的王：桌面上的牌是叠着摆的，除最右那张每张只露出约 19px 的窄条，
+    /// 王的 JOKER 竖排字母在这一条里只占约 10x36（1334 标定），比手牌那份 14x50 更小更窄，
+    /// 因此单独做一份模板；用同一份去比手牌尺度会错位（分数掉到 0.8 以下）。
+    private let playedJoker = TemplateSet.build(CardRecognizer.load("played_joker_templates"))
 
     /// 诊断：最近一次 match 扫到的全局最高分
     private(set) var lastBestScore: Float = 0
@@ -293,6 +297,121 @@ final class CardRecognizer {
                                       flipV: flipV, radius: 2))
     }
 
+    /// v45：出牌区的王。
+    ///
+    /// 数字模板对 JOKER 那一列完全没有分（竖排 5 个字母，不是点数），
+    /// 所以之前王出了永远不记。王必须单独扫一遍。
+    ///
+    /// 这里不走「金字塔粗筛」：窗口只有 10x36，6x6 缩略会把 5 个字母糊成一团，
+    /// 粗筛分不出真假（负样本也能到 0.6+）。改成「白卡预筛 + 直接精算」——
+    /// 王的窗口白底占比稳定在 0.71 左右，深色桌面/牌背/牌缝全被挡掉（只剩 12%~25% 的窗口），
+    /// 直接算 24x24 NCC 既准又够快。
+    private func jokerHits(in image: UIImage, roi: CGRect, flipV: Bool,
+                           threshold: Float = 0.90) -> [Hit] {
+        guard playedJoker.count > 0, let cg = image.cgImage else { return [] }
+        let W = CGFloat(cg.width), H = CGFloat(cg.height)
+        let px = CGRect(x: roi.minX * W, y: roi.minY * H,
+                        width: roi.width * W, height: roi.height * H)
+        guard px.width > 32, px.height > 32, let crop = cg.cropping(to: px) else { return [] }
+        let s = W / 1334.0
+        let winW: CGFloat = 10, winH: CGFloat = 36
+        let gw = Int(24 * px.width / (winW * s))
+        let gh = Int(24 * px.height / (winH * s))
+        guard gw > 30, gh > 30 else { return [] }
+        guard let grids = buildGrids(crop, width: gw, height: gh, withBright: true, flipV: flipV)
+        else { return [] }
+        let buf = grids.buf
+        let bright = grids.bright
+        let stride = gw + 1
+        let tpl = playedJoker.full        // 只有一个模板（JOKER），下标 0
+        guard tpl.count >= 576 else { return [] }
+
+        var raw: [Hit] = []
+        buf.withUnsafeBufferPointer { bp in
+            bright.withUnsafeBufferPointer { wp in
+                tpl.withUnsafeBufferPointer { tp in
+                    guard let base = bp.baseAddress,
+                          let B = wp.baseAddress, let T = tp.baseAddress else { return }
+                    var y = 0
+                    while y + 24 <= gh {
+                        var x = 0
+                        while x + 24 <= gw {
+                            // 白卡预筛：JOKER 列一定印在牌面白底上
+                            let white = rectSum(B, stride, x, y, 24, 24)
+                            if Float(white) / 576 >= 0.55 {
+                                let sc = ncc24(base, gw, x, y, T)
+                                if sc >= threshold {
+                                    raw.append(Hit(rank: ranksJokerName, score: sc,
+                                                   centerX: (CGFloat(x) + 12) / CGFloat(gw),
+                                                   centerY: (CGFloat(y) + 12) / CGFloat(gh),
+                                                   gx: x, gy: y))
+                                }
+                            }
+                            x += 2
+                        }
+                        y += 2
+                    }
+                }
+            }
+        }
+
+        // NMS：叠牌间距约 19px，minDX 10px 刚好把同一张王的多个相邻窗口并成一个
+        raw.sort { $0.score > $1.score }
+        var kept: [Hit] = []
+        for h in raw {
+            let clash = kept.contains { k in
+                abs(h.centerX - k.centerX) * px.width < 10 * s &&
+                abs(h.centerY - k.centerY) * px.height < 30 * s
+            }
+            if !clash { kept.append(h) }
+        }
+        return kept.sorted { $0.centerX < $1.centerX }
+    }
+
+    /// 出牌区的临时点数名，稍后按颜色改写成 BJ / SJ
+    private let ranksJokerName = "JOKER"
+
+    /// 大王角标是红色 JOKER、小王是黑色（实测 R-G：大王 +0.11~+0.28，小王 -0.03~+0.02）。
+    /// 只取字母列的核心像素：最左 1px 是牌缝、最右侧可能是下一张牌。
+    private func jokerIsRed(_ cg: CGImage, rect: CGRect) -> Bool {
+        let x = max(Int(rect.minX.rounded()), 0)
+        let y = max(Int(rect.minY.rounded()), 0)
+        let w = max(Int(rect.width.rounded()), 3)
+        let h = max(Int(rect.height.rounded()), 6)
+        guard x + w <= cg.width, y + h <= cg.height,
+              let sub = cg.cropping(to: CGRect(x: x, y: y, width: w, height: h))
+        else { return true }
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        var sum: Float = 0
+        var cnt = 0
+        data.withUnsafeMutableBytes { rawBuf in
+            guard let ctx = CGContext(data: rawBuf.baseAddress, width: w, height: h,
+                                      bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return }
+            ctx.interpolationQuality = .low
+            ctx.draw(sub, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            let c0 = max(Int(Float(w) * 0.35), 1)
+            let c1 = max(w - 1, c0 + 1)
+            for j in 0..<h {
+                for i in c0..<c1 {
+                    let o = (j * w + i) * 4
+                    let r = Float(rawBuf[o]) / 255
+                    let g = Float(rawBuf[o + 1]) / 255
+                    let b = Float(rawBuf[o + 2]) / 255
+                    let v = 0.299 * r + 0.587 * g + 0.114 * b
+                    if v < 0.62 {
+                        sum += (r - g)
+                        cnt += 1
+                    }
+                }
+            }
+        }
+        guard cnt >= 4 else { return true }   // 像素太少时按大王处理，至少能记上
+        return sum / Float(cnt) > 0.06
+    }
+
     /// 识别桌面出牌区，按座位分组。
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
         var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
@@ -307,6 +426,34 @@ final class CardRecognizer {
                          size: CGSize(width: 28, height: 34), threshold: 0.75,
                          minDX: 14, minDY: 34, requireWhiteCard: true,
                          flipV: !flip, masked: true, radius: 3)
+        }
+
+        // 王：单独一遍（数字模板认不出 JOKER 列），再按颜色分成大王 / 小王
+        let jokerFlips: [Bool] = vFlipDecided == nil ? [flip, !flip] : [flip]
+        for f in jokerFlips {
+            let js = jokerHits(in: image, roi: tableRegion, flipV: f)
+            guard !js.isEmpty else { continue }
+            guard let cg = image.cgImage else { break }
+            let s = CGFloat(cg.width) / 1334.0
+            let roiPX = CGRect(x: tableRegion.minX * CGFloat(cg.width),
+                               y: tableRegion.minY * CGFloat(cg.height),
+                               width: tableRegion.width * CGFloat(cg.width),
+                               height: tableRegion.height * CGFloat(cg.height))
+            for h in js {
+                // 网格坐标 -> 原图像素矩形（flipV 时网格上下是翻过来的，要镜像回去）
+                let lx = CGFloat(h.gx) * 10 * s / 24
+                let ly = CGFloat(h.gy) * 36 * s / 24
+                var rect = CGRect(x: roiPX.minX + lx, y: roiPX.minY + ly,
+                                  width: 10 * s, height: 36 * s)
+                if f {
+                    rect.origin.y = roiPX.minY + roiPX.height - ly - 36 * s
+                }
+                let red = jokerIsRed(cg, rect: rect)
+                hits.append(Hit(rank: red ? "BJ" : "SJ", score: h.score,
+                                centerX: h.centerX, centerY: h.centerY,
+                                gx: h.gx, gy: h.gy))
+            }
+            break
         }
         lastPlayCount = hits.count
         for h in hits {
