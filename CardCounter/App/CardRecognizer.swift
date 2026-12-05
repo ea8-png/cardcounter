@@ -408,6 +408,23 @@ final class CardRecognizer {
         }
     }
 
+    /// v51：手牌区「白卡比例」—— 只回答"这块画面里有没有一排白牌"。
+    ///
+    /// 用来判竖帧的旋转方向：正确方向实测 0.57，180° 反着的只有 0.07（同一张截图量的），
+    /// 差了两个数量级；而跑一遍模板匹配要几十毫秒，这个只要一次 80x12 降采样。
+    func handWhiteRatio(_ cg: CGImage, roi: CGRect? = nil) -> Float {
+        let r = roi ?? lastHandROI
+        let W = CGFloat(cg.width), H = CGFloat(cg.height)
+        let px = CGRect(x: r.minX * W, y: r.minY * H,
+                        width: r.width * W, height: r.height * H)
+        guard px.width >= 8, px.height >= 4, let crop = cg.cropping(to: px) else { return 0 }
+        let gw = 80, gh = 12
+        guard let g = rawGray(crop, width: gw, height: gh) else { return 0 }
+        var n = 0
+        for v in g where v > 0.68 { n += 1 }
+        return Float(n) / Float(gw * gh)
+    }
+
     /// 手牌区最左 / 最右一张白卡的物理像素 x。手牌区左右两侧都是深色（头像、得分），
     /// 所以"第一列/最后一列达标的白"就是第一张 / 最后一张牌。
     private func handWhiteEdges(_ cg: CGImage, roi: CGRect) -> (left: CGFloat, right: CGFloat)? {
