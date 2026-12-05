@@ -456,19 +456,23 @@ final class CardRecognizer {
             break
         }
         lastPlayCount = hits.count
+        // v46：三家按横向位置分区，中央那簇就是我方出的牌。
+        //
+        // 旧代码先用 gy < 0.28 判"顶部中间=我方"，问题是两家牌只要位置偏上一点
+        // 就会被误判成我方（明明在左边/右边，却记进我方）——所以这里只按 x 判。
+        //
+        // 实测三家横向位置天然分簇（1334 宽、20 帧样本）：
+        //   左家 0.20~0.24   我方 0.44~0.50   右家 0.70~0.75
+        // 0.40 / 0.60 两条线把三簇干净隔开。
         for h in hits {
-            // 归一化全图坐标：tableRegion 起点 + 窗口在 ROI 内的相对位置
             let gx = tableRegion.minX + h.centerX * tableRegion.width
-            let gy = tableRegion.minY + h.centerY * tableRegion.height
             let seat: Seat
-            if gy < 0.28 {
-                seat = .selfPlayer   // 顶部中间
-            } else if gx < 0.35 {
+            if gx < 0.40 {
                 seat = .left
-            } else if gx > 0.65 {
+            } else if gx > 0.60 {
                 seat = .right
             } else {
-                seat = .selfPlayer   // 中间：我方出的牌
+                seat = .selfPlayer     // 中央：我方出牌
             }
             result[seat, default: []].append(h.rank)
         }
