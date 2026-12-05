@@ -414,7 +414,7 @@ final class CardRecognizer {
 
     /// 识别桌面出牌区，按座位分组。
     func recognizePlays(in image: UIImage) -> [Seat: [String]] {
-        var result: [Seat: [String]] = [.left: [], .selfPlayer: [], .right: []]
+        var result: [Seat: [String]] = [.partner: [], .left: [], .selfPlayer: [], .right: []]
         let flip = vFlipDecided ?? true
         var hits = match(image: image, roi: tableRegion, set: played,
                          size: CGSize(width: 28, height: 34), threshold: 0.75,
@@ -466,15 +466,17 @@ final class CardRecognizer {
         // 0.40 / 0.60 两条线把三簇干净隔开。
         for h in hits {
             let gx = tableRegion.minX + h.centerX * tableRegion.width
-            let seat: Seat
-            if gx < 0.40 {
-                seat = .left
+            let gy = tableRegion.minY + h.centerY * tableRegion.height
+            if gy < 0.30 {
+                // 中央上方那一行 = 对家（上家）出的牌。实测对家 cy≈0.21、我方 cy≈0.42，
+                // 两家 x 都在中间，只能靠 y 分。多张展开时 x 会撑到 0.3~0.7，所以 x 放宽。
+                if gx > 0.25 && gx < 0.75 { result[.partner, default: []].append(h.rank) }
+            } else if gx < 0.40 {
+                result[.left, default: []].append(h.rank)
             } else if gx > 0.60 {
-                seat = .right
-            } else {
-                seat = .selfPlayer     // 中央：我方出牌
+                result[.right, default: []].append(h.rank)
             }
-            result[seat, default: []].append(h.rank)
+            // 其余（中央下方那一行）= 我自己出的牌，不记 —— 用"手牌差额"补，避免同一张牌扣两次
         }
         return result
     }
