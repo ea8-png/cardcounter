@@ -151,7 +151,9 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
         guard let state = state else { return }
         // 悬浮窗再缩小：380x76 -> 300x60（用户反馈挡住上家的牌）
         // v40：高度 +10，底部留一行诊断（帧数/尺寸/手牌/分数/出牌命中）
-        let size = CGSize(width: 300, height: 70)
+        // v49：认不出手牌时再多 26px，画一条"录屏帧里的手牌区"缩略条
+        let hasStrip = state.handStrip != nil
+        let size = CGSize(width: 300, height: hasStrip ? 96 : 70)
         // 与游戏自带记牌器一致：从大到小 2 A K Q J 10 9 8 7 6 5 4 3，最后大小王
         let displayRanks = ["2", "A", "K", "Q", "J", "10", "9", "8", "7", "6", "5", "4", "3", "BJ", "SJ"]
         let cellW: CGFloat = 18
@@ -221,6 +223,13 @@ final class OverlayPiPController: NSObject, AVPictureInPictureControllerDelegate
                 (state.dbg as NSString).draw(in: CGRect(x: 2, y: 59, width: size.width - 4, height: 10),
                     withAttributes: [.font: UIFont.systemFont(ofSize: 7),
                                      .foregroundColor: UIColor(white: 0.62, alpha: 1)])
+            }
+            // v49 诊断条：这就是录屏帧里"手牌区"那一条带子的真实内容。
+            // 有白卡 = 帧没问题；全是桌面纹理 = 录屏没送这块画面/画面整体偏移。
+            if let strip = state.handStrip {
+                UIColor(white: 0.25, alpha: 1).setFill()
+                ctx.fill(CGRect(x: 1, y: 70, width: size.width - 2, height: 26))
+                strip.draw(in: CGRect(x: 2, y: 72, width: size.width - 4, height: 22))
             }
         }
 
