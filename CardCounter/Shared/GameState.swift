@@ -92,7 +92,9 @@ final class GameState: ObservableObject {
     }
 
     /// 开局时设置自己的手牌（从首帧识别得到，或手动校正）
-    func setInitialHand(_ ranks: [String]) {
+    func setInitialHand(_ raw: [String]) {
+        // v50：BJ/SJ 统一归到"王"，不再分大小
+        let ranks = Deck.norm(raw)
         initialHand = ranks
         currentHand = ranks
         handLocked = true
@@ -103,7 +105,8 @@ final class GameState: ObservableObject {
     /// v28：每帧更新识别到的当前手牌。
     /// 关键：手牌消失 = 自己出牌，剩余牌自动减少，不再依赖"我方出牌区"模板识别。
     /// 手牌太少（准备/结算界面）就退出对局状态，停止记出牌。
-    func updateCurrentHand(_ ranks: [String]) {
+    func updateCurrentHand(_ raw: [String]) {
+        let ranks = Deck.norm(raw)
         let canLock = ranks.count >= minHandToLock
 
         // v30 核心：手牌只在开局锁定一次。
@@ -186,7 +189,7 @@ final class GameState: ObservableObject {
     func ingestEdge(seat: Seat, ranks: [String], confidence: Float = 0, time: TimeInterval) {
         guard isInRound else { return }
         // v44：同样保留张数（对子/三张不能被去重成一张）
-        let sig = ranks.sorted()
+        let sig = Deck.norm(ranks).sorted()
         guard !sig.isEmpty else { return }
         guard isPlausiblePlay(sig) else { return }
         // 同一手牌停留期间画面静止、不产生差分，自然不会重复触发；
@@ -214,7 +217,8 @@ final class GameState: ObservableObject {
 
     /// 手动扣掉一张牌（识别错误时的兜底）。
     /// v48：我方不进 plays（会和 initialHand 双扣），直接改开局手牌。
-    func manualRemove(_ rank: String, seat: Seat = .selfPlayer) {
+    func manualRemove(_ rawRank: String, seat: Seat = .selfPlayer) {
+        let rank = Deck.norm(rawRank)
         if seat == .selfPlayer {
             if let i = initialHand.firstIndex(of: rank) {
                 initialHand.remove(at: i)
@@ -248,7 +252,7 @@ final class GameState: ObservableObject {
             // v44：一手牌里的张数必须保留！旧代码用 Set 去重，出一对 2 只记 1 张、
             // 出三个 7 只记 1 张 —— 这是"出牌漏很多"的主因（比识别漏更致命）。
             // 同一张牌被模板重复命中由匹配端的 NMS(minDX) 负责，这里不再去重。
-            let sig = (framePlays[seat] ?? []).sorted()
+            let sig = Deck.norm(framePlays[seat] ?? []).sorted()
 
             if sig.isEmpty {
                 pendingSignature[seat] = nil
